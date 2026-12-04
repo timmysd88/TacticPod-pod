@@ -1,6 +1,7 @@
 #include "field_integration.cpp"
 void powerReady(){const uint32_t at=millis();do{cycle();}while((!GpsProfile::currentVerified() || GpsReceiver::busy()) && uint32_t(millis()-at)<45000);}
 // [0] export bytes [1] export checksum [2] periodic audits on VBUS [3] repeated exports [4] interrupted bytes
+// [5] ms from USB connect to TCB READ admission (case 14) [6] mock ms at the last admission
 uint32_t downloadInfo[8]{};
 uint32_t usbChecksum(){uint32_t h=2166136261u;for(unsigned i=0;i<usbSize;++i)h=(h^usbBytes[i])*16777619u;return h;}
 // Complete USB TCB READ through the production console path; flash must stay read-only.
@@ -8,6 +9,7 @@ unsigned exportOnce(){
   const unsigned programs=SPI.programs,erases=SPI.erases;
   usbSize=0;captureUsb=true;SerialConsole::handleCommand("TCB READ");
   if(!Tcb3Session::exporting()){captureUsb=false;return 1;}
+  downloadInfo[6]=millis();
   for(unsigned i=0;i<5000000 && Tcb3Session::exclusive();++i)cycle();
   captureUsb=false;
   if(Tcb3Session::exclusive())return 2;
@@ -35,10 +37,11 @@ unsigned downloadCase(unsigned c){
     // Battery standby, then the USB cable and web app arrive together.
     Serial.connected=false;runMs(3500);reusableReceiver.service();
     if(!standbyPolicy.inStandby() || !suspended || !SPI.deepPower)return 30;
-    BatteryRuntime::injectUsb(true);Serial.connected=true;cycle();
+    BatteryRuntime::injectUsb(true);Serial.connected=true;const uint32_t plugged=millis();cycle();
     if(standbyPolicy.inStandby() || suspended || SPI.deepPower)return 31;
     if(!GpsPower::controller().active() || GpsProfile::currentVerified())return 32;
     if(const unsigned r=exportOnce())return 32+r;
+    downloadInfo[5]=downloadInfo[6]-plugged;
     // UART1 wake/audit/reconfiguration completed independently of the export.
     powerReady();
     if(!GpsProfile::currentVerified() || !reusableReceiver.testConfigured() || Serial1.baud!=38400 ||
@@ -134,12 +137,20 @@ unsigned downloadCase(unsigned c){
 }
 extern "C" unsigned idlePowerCase(unsigned c){
   using namespace TcbDetail;
+  // Bit 6 selects the qualified Winbond part; otherwise the XTX part is fitted.
+  const bool winbond=c&64;c&=63;
+  if(winbond)SPI.useQualifiedWinbond();
   Serial.connected=true;setup();
   if(c==8){reusableReceiver.sleeping=true;reusableReceiver.factoryWake=true;}
   powerReady();
   if(!GpsProfile::currentVerified() || !GpsProfile::standbySupported() || owned || pending || SPI.programs)return 1;
   if(c==8)return reusableReceiver.wakes && reusableReceiver.baudChanges && !owned && !pending?0:2;
-  if(c>=14)return downloadCase(c);
+  if(c>=14){
+    const unsigned r=downloadCase(c);
+    // The export path qualified the fitted part, not a stale or default identity.
+    const auto want=winbond?FlashSupport::Manufacturer::Winbond:FlashSupport::Manufacturer::Xtx;
+    return r?r:FlashSupport::active()==want?0:100;
+  }
   if(c==13){
     startupPending=true;receivedValid=false;startedAt=millis();reusableGpsEnabled=false;
     mockUarte.stuckStop=true;

@@ -29,14 +29,16 @@ names=('actual PMREQ, flash sleep and full profile admission','factory baud and 
        'manual GPS 10HZ TEST/RESTORE/CONFIG/SCAN refuse TCB READ with export conflict',
        'diagnostics muted during repeated, interrupted and reconnected downloads')
 seed_doc=decode_image(seed+b'\xff'*(-len(seed)%4096))
-for c,name in enumerate(names):
+cases=list(enumerate(names))+[(c+64,names[c]) for c in range(14,len(names))]
+for c,name in cases:
+    chip='Winbond' if c&64 else 'XTX'
     m=Native(elf);m.call('reusableInit');m.m.mem_write(m.s['SPI'],seed)
     code=m.call('idlePowerCase',c,limit=4000000000)
     if code:print(m.get('Serial',30000)[8:].split(b'\0',1)[0].decode('utf-8','replace'))
-    assert code==0,(name,code)
+    assert code==0,(chip,name,code)
     assert bytes(m.m.mem_read(m.s['SPI'],len(seed)))==seed
     assert bytes(m.m.mem_read(m.s['SPI']+0xfff000,4096))==b'\xa5'*4096
-    if c>=14:
+    if c&63>=14:
         info=struct.unpack('<8I',m.get('downloadInfo',32))
         data=m.get('usbBytes',m.word('usbSize'));assert len(data)==info[0]
         image,issues=decode_packets(data);assert not issues
@@ -44,7 +46,11 @@ for c,name in enumerate(names):
         flash=bytes(m.m.mem_read(m.s['SPI'],len(image)));assert image==flash
         sessions=decode_image(image)['sessions']
         assert [s['raw'] for s in sessions[:len(seed_doc['sessions'])]]==[s['raw'] for s in seed_doc['sessions']]
-        if c==15:assert info[2]==0
-        if c==17:assert info[3]==2 and 0<info[4]<info[0]
+        if c&63==14:
+            # Admitted on the first TCB READ after USB connect, while the GPS wake/audit is still running.
+            assert info[5]<=50,info[5]
+            print('  admission %d ms after USB connect'%info[5],flush=True)
+        if c&63==15:assert info[2]==0
+        if c&63==17:assert info[3]==2 and 0<info[4]<info[0]
         print('  export',info[0],'bytes,',len(sessions),'sessions; checksum %08x'%info[1],flush=True)
-    print('PASS:',name,flush=True)
+    print('PASS:',name+(' [%s]'%chip if c>=14 else ''),flush=True)

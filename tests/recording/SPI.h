@@ -40,6 +40,15 @@ struct MockSPI {
     if (at >= 0xFFF000) ++violations;
     empty = 0xFF; return empty;
   }
+  // Qualified W25Q128JV: JEDEC EF4018 with SFDP 256-byte pages and 16 MiB density.
+  void useQualifiedWinbond() {
+    memset(sfdp, 0xff, sizeof(sfdp));
+    const uint8_t header[]={0x53,0x46,0x44,0x50,0,1,0,0xff,0,0,1,9,0x80,0,0,0xff};
+    const uint8_t table[]={0xe5,0x20,0xf1,0xff,0xff,0xff,0xff,7};
+    memcpy(sfdp,header,sizeof(header));memcpy(sfdp+128,table,sizeof(table));
+    sfdp[156]=12;sfdp[157]=0x20;
+    winbond=true;
+  }
   void begin() {}
   void beginTransaction(SPISettings settings) { if(transactionActive)++violations;transactionActive=true;position = 0; hz = settings.hz; if (hz != 1000000 && hz != 4000000 && hz != 16000000) ++violations; }
   uint32_t address() const { return uint32_t(tx[1]) << 16 | uint32_t(tx[2]) << 8 | tx[3]; }
