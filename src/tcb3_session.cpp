@@ -210,7 +210,7 @@ void bleReport(const char* reason,int flashStatus=-1,uint32_t jedec=0){
   memcpy(bleDiagnostic+bleDiagnosticSize,text,length);bleDiagnosticSize+=length;
 }
 void bleFlushDiagnostic(){
-  if(!Serial)return;
+  if(!Serial || Tcb3Session::exclusive())return; // Never splice raw text into a USB TPX3 export.
   const int room=Serial.availableForWrite();
   if(room<=0)return;
   const unsigned remaining=bleDiagnosticSize-bleDiagnosticAt;
@@ -317,6 +317,10 @@ void storeReport(const char* text,bool includeBusyDetails=false){
     flag("gps_uart_scan_active",GpsReceiver::uartScanActive());
     flag("gps_configuration_active",GpsReceiver::configurationActive());
     flag("gps_profile_audit_active",GpsReceiver::profileAuditActive());
+#if TACTICPOD_REUSABLE
+    flag("gps_wake_active",GpsReceiver::wakeActive());
+#endif
+    flag("gps_export_conflict",GpsReceiver::exportConflict());
   }
   if(Tcb3Test::Enabled)append(Tcb3Test::Marker);
   if(Tcb3Test::Append){append(" skip=");number(s.probeSkipped);}
@@ -454,12 +458,15 @@ bool handleCommand(const char* p){
 #if TACTICPOD_BLE
   if(BleRuntime::active()){storeReport("REFUSED: Bluetooth Mode active",true);return true;}
 #endif
-  if(exclusive() || Recorder::exclusive() || !FlashWriteTest::diagnosticsAllowed() ||
-     (GpsReceiver::uartScanBusy()
+  // READ is flash-read-only and mutes all USB text, so automatic GPS wake/audit/
+  // start-up work may continue on UART1. START gates GPS via prepareRecording().
+  const bool gpsConflict=!strcmp(p,"TCB READ")?GpsReceiver::exportConflict():
 #if TACTICPOD_REUSABLE
-      && strcmp(p,"TCB START")
+    false;
+#else
+    GpsReceiver::uartScanBusy();
 #endif
-     )){
+  if(exclusive() || Recorder::exclusive() || !FlashWriteTest::diagnosticsAllowed() || gpsConflict){
     storeReport("REFUSED: busy/fault",true);return true;}
   if(!storeIdentity()){storeReport(Tcb3Test::Enabled?"REFUSED: identity/status":"REFUSED: JEDEC");return true;}
   if(!strcmp(p,"TCB READ")){

@@ -22,6 +22,10 @@ bool uartScanBusy();
 bool uartScanActive();
 bool configurationActive();
 bool profileAuditActive();
+bool wakeActive();  // Bounded UART wake/baud recovery after standby (reusable only).
+// TCB READ admission: only operator-started SCAN, CONFIG or 10HZ TEST/RESTORE
+// conflict. Automatic wake/audit/start-up work is UART1-only and muted during export.
+bool exportConflict();
 // Deferred field start: fresh RAM audit/recovery must finish before capture.
 bool prepareRecording();
 bool recordingReady();

@@ -12,14 +12,19 @@ MockSPI SPI;
 #include "../../src/gps_receiver.h"
 namespace GpsReceiver {
 bool mockScanActive=false,mockConfigurationActive=false,mockProfileAuditActive=false;
+bool mockProfileAutomatic=false,mockWakeActive=false; // Default: operator-started profile work.
 DiagnosticStatus diagnosticStatus() { return {}; }
 void begin() {}
 void update() {}
 bool handleCommand(const char*) { return false; }
-bool uartScanBusy() { return mockScanActive || mockConfigurationActive || mockProfileAuditActive; }
+bool uartScanBusy() { return mockWakeActive || mockScanActive || mockConfigurationActive || mockProfileAuditActive; }
 bool uartScanActive() { return mockScanActive; }
 bool configurationActive() { return mockConfigurationActive; }
 bool profileAuditActive() { return mockProfileAuditActive; }
+bool wakeActive() { return mockWakeActive; }
+bool exportConflict() {
+  return mockScanActive || mockConfigurationActive || (mockProfileAuditActive && !mockProfileAutomatic);
+}
 bool hasFreshFix() { return false; }
 bool busy() { return false; }
 bool suspend() { return true; }

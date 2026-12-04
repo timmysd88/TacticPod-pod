@@ -11,7 +11,7 @@ bool loadActive=false;
 bool initialized=false;uint32_t timeoutCount=0;
 uint64_t due=0,began=0;unsigned phase=0;
 #ifdef TACTICPOD_BATTERY_SIM
-uint32_t simMv=4000;bool simValid=false;
+uint32_t simMv=4000;bool simValid=false,simUsb=false;
 #else
 alignas(4) volatile int16_t sample=0;
 bool offsetDone=false;
@@ -37,7 +37,7 @@ uint32_t timeouts(){return timeoutCount;}
 void noteLoad(bool active){loadActive=active;}
 bool usbPresent(){
 #ifdef TACTICPOD_BATTERY_SIM
-  return false;
+  return simUsb;
 #else
   return (NRF_POWER->USBREGSTATUS & POWER_USBREGSTATUS_VBUSDETECT_Msk)!=0;
 #endif
@@ -52,6 +52,7 @@ void begin(){
 }
 #ifdef TACTICPOD_BATTERY_SIM
 void inject(uint32_t mv,bool valid){simMv=mv;simValid=valid;}
+void injectUsb(bool present){simUsb=present;}
 #endif
 static void step(bool allow){
   begin();uint64_t now=MonotonicClock::now();

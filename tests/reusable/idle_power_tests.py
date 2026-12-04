@@ -1,8 +1,9 @@
 """Off-device production protocol/ADC integration; never opens a serial device."""
 from pathlib import Path
-import sys
+import struct,sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tcb3'))
 from native import Native,compile,ROOT
+from tcb3_decode import decode_image,decode_packets
 elf=compile('tests/reusable/gps_power.cpp','gps-power-tests')
 names=('normal 38400 wake','9600 RAM-only baud recovery with lost ACK','missing receiver bounded failure',
        'unsupported firmware fails closed','wrong baud readback fails closed','baud NAK fails closed',
@@ -22,7 +23,12 @@ names=('actual PMREQ, flash sleep and full profile admission','factory baud and 
        'repeated sleep/wake preserves idle and stored prefix','unidentified firmware refuses PMREQ',
        'UART recovery excludes competing diagnostics',
        'stale one-byte DMA completion cannot mask a stuck wake TX',
-       'boot wake recovery respects a latched UART diagnostic fault')
+       'boot wake recovery respects a latched UART diagnostic fault',
+       'USB connect from standby admits TCB READ during automatic GPS wake/audit; record after download',
+       'USB charging with port closed runs no periodic GPS audits; download admitted immediately',
+       'manual GPS 10HZ TEST/RESTORE/CONFIG/SCAN refuse TCB READ with export conflict',
+       'diagnostics muted during repeated, interrupted and reconnected downloads')
+seed_doc=decode_image(seed+b'\xff'*(-len(seed)%4096))
 for c,name in enumerate(names):
     m=Native(elf);m.call('reusableInit');m.m.mem_write(m.s['SPI'],seed)
     code=m.call('idlePowerCase',c,limit=4000000000)
@@ -30,4 +36,15 @@ for c,name in enumerate(names):
     assert code==0,(name,code)
     assert bytes(m.m.mem_read(m.s['SPI'],len(seed)))==seed
     assert bytes(m.m.mem_read(m.s['SPI']+0xfff000,4096))==b'\xa5'*4096
+    if c>=14:
+        info=struct.unpack('<8I',m.get('downloadInfo',32))
+        data=m.get('usbBytes',m.word('usbSize'));assert len(data)==info[0]
+        image,issues=decode_packets(data);assert not issues
+        # Every exported page is byte-identical to the emulated flash contents.
+        flash=bytes(m.m.mem_read(m.s['SPI'],len(image)));assert image==flash
+        sessions=decode_image(image)['sessions']
+        assert [s['raw'] for s in sessions[:len(seed_doc['sessions'])]]==[s['raw'] for s in seed_doc['sessions']]
+        if c==15:assert info[2]==0
+        if c==17:assert info[3]==2 and 0<info[4]<info[0]
+        print('  export',info[0],'bytes,',len(sessions),'sessions; checksum %08x'%info[1],flush=True)
     print('PASS:',name,flush=True)

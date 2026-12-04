@@ -44,6 +44,8 @@ bool snapshotValid = false, restoring = false, automatic = false, touched = fals
 bool verified = false, verificationFailed = false, testApplied = false;
 bool noticePending = false;
 bool startup = false;
+// Operator GPS RESTORE reuses the retained startup snapshot without clearing `startup`.
+bool operatorRestore = false;
 unsigned readRetries = 0;
 const char* configuration = "UNKNOWN (not verified)";
 char configurationValues[220];
@@ -356,7 +358,7 @@ uint32_t checkedAt() {
   return 0; // The legacy profile has no field-audit timestamp.
 #endif
 }
-bool automaticStartup() { return Profile::startup; }
+bool automaticStartup() { return Profile::startup && !Profile::operatorRestore; }
 void invalidate(const char* why) {
 #if TACTICPOD_REUSABLE
   if(Profile::currentValid)FieldTrace::note(FieldTrace::Kind::GpsInvalidated,millis());
@@ -384,7 +386,7 @@ bool startCheck(bool recover) {
   currentValid=false; currentDetail="UNVERIFIED (RAM audit pending)";
   auditRecover=recover;auditMismatch=false;keyIndex=0;failedKey=0;readRetries=0;
   // No VALSET is emitted unless a complete audit detects profile loss.
-  startup=true;verified=false;touched=false;restoring=automatic=false;reason=outcome="";
+  startup=true;operatorRestore=false;verified=false;touched=false;restoring=automatic=false;reason=outcome="";
   eventHead=eventCount=0;outputLength=0;outputIsTrace=false;noticePending=false;
   job=Job::Audit;phase=Phase::Send;phaseAt=attemptAt=millis();return true;
 #else
@@ -396,7 +398,7 @@ bool startTest() {
   using namespace Profile;
   if (active() || GpsConfig::active() || (Recorder::exclusive() && !Recorder::faulted()) || !FlashWriteTest::diagnosticsAllowed() || snapshotValid) return false;
   restoring = automatic = touched = verified = verificationFailed = testApplied = false;
-  startup = false; readRetries = 0;
+  startup = operatorRestore = false; readRetries = 0;
   keyIndex = chunk = 0; reason = outcome = ""; failedKey = mismatches = 0;
   memset(testRead, 0, sizeof(testRead)); memset(restoreRead, 0, sizeof(restoreRead)); memset(tx, 0, sizeof(tx));
   firstMismatch = Failure{}; commitAckAt[0] = commitAckAt[1] = 0;
@@ -414,7 +416,7 @@ bool startStartup() {
 bool startRestore() {
   using namespace Profile;
   if (active() || GpsConfig::active() || (Recorder::exclusive() && !Recorder::faulted()) || !FlashWriteTest::diagnosticsAllowed() || !snapshotValid) return false;
-  reason = outcome = ""; failedKey = 0;
+  reason = outcome = ""; failedKey = 0; operatorRestore = true;
   beginRollback(false); noticePending = true; return true;
 }
 void onFrame(uint8_t cls, uint8_t id, const uint8_t* p, size_t length) {
