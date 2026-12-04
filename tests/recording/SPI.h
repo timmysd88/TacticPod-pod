@@ -29,6 +29,7 @@ struct MockSPI {
 #endif
   bool wel = false, denyWel = false, stuckBusy = false, wrongId = false;
   bool winbond = false;
+  bool floating = false; // Unresponsive chip: MISO pulled high, every response byte reads FF.
   uint8_t sfdp[256]{}, winbondSr3=0x60;
   bool rejectErase = false, corruptProgram = false;
   uint32_t busyUntil = 0;
@@ -65,6 +66,7 @@ struct MockSPI {
 #if TACTICPOD_REUSABLE
     if (deepPower) return 0xFF;
 #endif
+    if (floating) { if (tx[0] == 0x9F && i == 1) ++jedecReads; return 0xFF; }
     if (tx[0] == 0x9F) { if(i==1)++jedecReads;return i == 1 ? (wrongId ? 0 : winbond ? 0xef : 0x0B) : i == 2 ? 0x40 : 0x18; }
     if (tx[0] == 0x15) return winbondSr3;
     if (tx[0] == 0x5a && i >= 5) { const unsigned at=address()+i-5; return at<256?sfdp[at]:0xff; }

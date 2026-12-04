@@ -64,12 +64,17 @@ const char* outcome = "";
 uint32_t failedKey = 0, mismatches = 0;
 char output[240]; size_t outputLength = 0;
 enum class ReadState : uint8_t { None, Value, Timeout, Nak };
-struct Readback { uint32_t value, at; ReadState state; } testRead[kKeys], restoreRead[kKeys];
+// Diagnostic trace records are packed to drop per-element tail padding from the
+// static RAM budget. Members are only copied by value; never take their address.
+struct __attribute__((packed)) Readback { uint32_t value, at; ReadState state; } testRead[kKeys], restoreRead[kKeys];
+static_assert(sizeof(Readback) == 9, "Readback must stay unpadded");
 enum class TxState : uint8_t { None, Sent, Ack, Nak, Timeout, Short, Busy };
-struct TxRecord { uint32_t sentAt, replyMs; uint16_t bytes; uint8_t action, pairs; TxState state; } tx[2][kStages];
+struct __attribute__((packed)) TxRecord { uint32_t sentAt, replyMs; uint16_t bytes; uint8_t action, pairs; TxState state; } tx[2][kStages];
+static_assert(sizeof(TxRecord) == 13, "TxRecord must stay unpadded");
 struct Failure { uint32_t key, wanted, actual, at, commitAge; bool valid, restore; } firstMismatch;
 enum class EventKind : uint8_t { Tx, Ack, Nak, Timeout, Short, Busy, Mismatch, Rollback, IgnoredAck };
-struct Event { uint32_t at, key, wanted, actual; EventKind kind; uint8_t stage; bool restore; } events[64];
+struct __attribute__((packed)) Event { uint32_t at, key, wanted, actual; EventKind kind; uint8_t stage; bool restore; } events[64];
+static_assert(sizeof(Event) == 19, "Event must stay unpadded");
 unsigned eventHead = 0, eventCount = 0;
 uint32_t droppedEvents = 0, ignoredAcks = 0, commitAckAt[2] = {};
 bool outputIsTrace = false;

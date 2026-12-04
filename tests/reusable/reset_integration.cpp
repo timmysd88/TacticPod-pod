@@ -283,8 +283,33 @@ extern "C" unsigned usbPumpCase(unsigned mode){
   if(dumping || Serial.overfilledWrites || SPI.violations || SPI.programs || SPI.enables || SPI.erases)return 6;
   return maxReads>1 || maxWrites>2?7:0;
 }
-// DIAG ID after a latched fault. 0: flash idle. 1: flash still busy, then idle. 2: fault line partly sent when DIAG ID arrives.
+// Same qualified W25Q128JV SFDP fixture as tests/flash_identity/reusable.cpp.
+static void useWinbond(){
+  memset(SPI.sfdp,0xff,sizeof(SPI.sfdp));
+  const uint8_t header[]={0x53,0x46,0x44,0x50,0,1,0,0xff,0,0,1,9,0x80,0,0,0xff};
+  const uint8_t table[]={0xe5,0x20,0xf1,0xff,0xff,0xff,0xff,7};
+  memcpy(SPI.sfdp,header,sizeof(header));memcpy(SPI.sfdp+128,table,sizeof(table));
+  SPI.sfdp[156]=12;SPI.sfdp[157]=0x20;
+  SPI.winbond=true;
+}
+// A refused or fail-closed DIAG ID must not have sent anything beyond the SR1 probe.
+struct FlashCounters{
+  unsigned jedec,enables,programs,erases,violations;
+  static FlashCounters now(){return {SPI.jedecReads,SPI.enables,SPI.programs,SPI.erases,SPI.violations};}
+  bool same(const FlashCounters& o)const{return jedec==o.jedec && enables==o.enables && programs==o.programs && erases==o.erases && violations==o.violations;}
+};
+// The documented fail-closed contract (docs/reusable-prototype.md): with no owner, the reader probes SR1 only
+// and reports it raw when it is FF or has BUSY/WEL set. An ownership refusal is equally acceptable.
+static bool failedClosed(const char* sr1){
+  char expected[96]="FLASH ID ERROR SR1 unavailable, BUSY or WEL set; no state change attempted SR1=";
+  strcat(expected,sr1);strcat(expected,"\n");
+  return (has("DIAG ID refused") || has(expected)) && !has("BEGIN_FLASH_ID") && !has("FLASH ID JEDEC");
+}
+// DIAG ID after a latched fault. Low bits: 0 flash idle; 1 flash still busy, then idle; 2 fault line partly sent
+// when DIAG ID arrives; 3 unresponsive flash (all FF), then responsive. Bit 4 selects the qualified Winbond part.
 extern "C" unsigned diagAfterFault(unsigned mode){
+  if(mode&16)useWinbond();
+  mode&=15;
   bootDevice();noiseEnabled=0;duration(3);
   if(!startRecording())return 1;
   if(mode==2)Serial.freeSpace=40;
@@ -298,14 +323,17 @@ extern "C" unsigned diagAfterFault(unsigned mode){
     Serial.freeSpace=256;
   }else Serial.freeSpace=256;
   run(10);liveRun(40000);clearOutput();
-  if(mode==1){
-    SPI.busyUntil=mockTime+500;
+  const FlashCounters start=FlashCounters::now();
+  if(mode==1 || mode==3){
+    if(mode==1)SPI.busyUntil=mockTime+500;else SPI.floating=true;
     SerialConsole::handleCommand("DIAG ID");run(20);
-    if(!has("DIAG ID refused") || has("BEGIN_FLASH_ID"))return 5;
+    if(!failedClosed(mode==1?"01":"FF"))return 5;
+    if(!FlashCounters::now().same(start))return 11;
+    SPI.floating=false;
     run(8000);clearOutput();
   }
   // A refusal is allowed while the compressor/flash drains after the fault; it must clear within a bounded time.
-  unsigned attempts=0;const unsigned programs0=SPI.programs,erases0=SPI.erases;
+  unsigned attempts=0;const unsigned programs0=SPI.programs,erases0=SPI.erases,enables0=SPI.enables,jedec0=SPI.jedecReads;
   for(;attempts<40;++attempts){
     clearOutput();SerialConsole::handleCommand("DIAG ID");run(20);
     if(has("BEGIN_FLASH_ID") || identityRunning)break;
@@ -324,5 +352,8 @@ extern "C" unsigned diagAfterFault(unsigned mode){
     p=e+1;
   }
   // The generic NOR mock does not know the REMS opcode used by DIAG ID (covered by tests/flash_identity), so check read-only behaviour instead.
-  return SPI.programs!=programs0 || SPI.erases!=erases0?9:0;
+  if(SPI.programs!=programs0 || SPI.erases!=erases0)return 9;
+  // Once idle, the full capture ran: five JEDEC samples, the expected part, no WREN and no protocol violations.
+  if(SPI.enables!=enables0 || SPI.violations!=start.violations || SPI.jedecReads-jedec0<5)return 12;
+  return has(SPI.winbond?"FLASH ID JEDEC 01 EF4018":"FLASH ID JEDEC 01 0B4018")?0:13;
 }

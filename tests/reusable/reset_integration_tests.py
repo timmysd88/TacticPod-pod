@@ -99,10 +99,13 @@ for mode,name in ((0,'fifo256'),(1,'room31'),(2,'random+noise'),(3,'partial-line
 assert len(set(streams.values()))==1,'binary export differs with USB room'
 print('PASS: TCB READ is byte-identical for 256 B, 31 B, random room with console noise, and after a partly sent status line',flush=True)
 
-# 5. DIAG ID after a latched fault.
-for mode,name in ((0,'flash idle'),(1,'flash busy then idle'),(2,'fault line partly sent')):
-    m=machine();code=call(m,'diagAfterFault',mode);assert code==0,(name,code)
-print('PASS: DIAG ID after a latched fault: idle, busy-then-idle, and no splicing into a partly sent fault line',flush=True)
+# 5. DIAG ID after a latched fault, on both qualified flash parts. Busy or unresponsive flash fails closed after
+#    the SR1 probe alone (no JEDEC, WREN, program, erase or protocol violation), then identifies fully once idle.
+for chip,base in (('XTX',0),('Winbond',16)):
+    for mode,name in ((0,'flash idle'),(1,'flash busy then idle'),(2,'fault line partly sent'),(3,'unresponsive FF then idle')):
+        m=machine();code=call(m,'diagAfterFault',base+mode);assert code==0,(chip,name,code)
+print('PASS: DIAG ID after a latched fault (XTX and Winbond): idle, busy-then-idle and FF-then-idle fail closed then recover,'
+      ' and no splicing into a partly sent fault line',flush=True)
 
 (ROOT/'.pio/reset-integration.json').write_text(json.dumps(report,indent=2)+'\n')
 print('queue/loss report written to .pio/reset-integration.json')
