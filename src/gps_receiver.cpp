@@ -16,6 +16,7 @@
 #include "tcb3_session.h"
 #if TACTICPOD_REUSABLE
 #include "gps_power.h"
+#include "battery_runtime.h"
 #endif
 
 // Verified in Seeed_XIAO_nRF52840/variant.h and cores/nRF5/Uart.cpp:
@@ -432,8 +433,11 @@ void update() {
 #if TACTICPOD_REUSABLE
   const bool sensorCapture=CompactRecorder::capturing() ||
     (Recorder::exclusive() && !Recorder::faulted()) || Tcb3Session::exporting();
-  if(!Serial && !sensorCapture && !startupPending && !profileRequested && !profileRunning &&
-     !profileFailed && uint32_t(millis()-GpsProfile::checkedAt())>=15000) {
+  // Periodic audits are for idle off-USB operation only. On VBUS (charging or
+  // downloading) the system stays awake; recording still forces a fresh audit.
+  if(!Serial && !BatteryRuntime::usbPresent() && !sensorCapture && !startupPending &&
+     !profileRequested && !profileRunning && !profileFailed &&
+     uint32_t(millis()-GpsProfile::checkedAt())>=15000) {
     profileRequested=true;profileRequestedAt=millis();
   }
   if(profileRunning && !GpsProfile::active()) {
@@ -633,6 +637,17 @@ bool handleCommand(const char* line) {
 bool uartScanActive() { return GpsUartScan::active(); }
 bool configurationActive() { return GpsConfig::active(); }
 bool profileAuditActive() { return GpsProfile::active(); }
+bool wakeActive() {
+#if TACTICPOD_REUSABLE
+  return GpsPower::controller().active();
+#else
+  return false;
+#endif
+}
+bool exportConflict() {
+  return GpsUartScan::active() || GpsConfig::active() ||
+         (GpsProfile::active() && !GpsProfile::automaticStartup());
+}
 bool uartScanBusy() {
 #if TACTICPOD_REUSABLE
   if(GpsPower::controller().active())return true;

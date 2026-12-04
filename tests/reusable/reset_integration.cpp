@@ -283,15 +283,6 @@ extern "C" unsigned usbPumpCase(unsigned mode){
   if(dumping || Serial.overfilledWrites || SPI.violations || SPI.programs || SPI.enables || SPI.erases)return 6;
   return maxReads>1 || maxWrites>2?7:0;
 }
-// Same qualified W25Q128JV SFDP fixture as tests/flash_identity/reusable.cpp.
-static void useWinbond(){
-  memset(SPI.sfdp,0xff,sizeof(SPI.sfdp));
-  const uint8_t header[]={0x53,0x46,0x44,0x50,0,1,0,0xff,0,0,1,9,0x80,0,0,0xff};
-  const uint8_t table[]={0xe5,0x20,0xf1,0xff,0xff,0xff,0xff,7};
-  memcpy(SPI.sfdp,header,sizeof(header));memcpy(SPI.sfdp+128,table,sizeof(table));
-  SPI.sfdp[156]=12;SPI.sfdp[157]=0x20;
-  SPI.winbond=true;
-}
 // A refused or fail-closed DIAG ID must not have sent anything beyond the SR1 probe.
 struct FlashCounters{
   unsigned jedec,enables,programs,erases,violations;
@@ -308,7 +299,7 @@ static bool failedClosed(const char* sr1){
 // DIAG ID after a latched fault. Low bits: 0 flash idle; 1 flash still busy, then idle; 2 fault line partly sent
 // when DIAG ID arrives; 3 unresponsive flash (all FF), then responsive. Bit 4 selects the qualified Winbond part.
 extern "C" unsigned diagAfterFault(unsigned mode){
-  if(mode&16)useWinbond();
+  if(mode&16)SPI.useQualifiedWinbond();
   mode&=15;
   bootDevice();noiseEnabled=0;duration(3);
   if(!startRecording())return 1;

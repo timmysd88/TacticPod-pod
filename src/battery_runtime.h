@@ -23,6 +23,7 @@ uint32_t timeouts();
 bool usbPresent();
 #ifdef TACTICPOD_BATTERY_SIM
 void inject(uint32_t millivolts,bool valid=true); // Host harness only, no USB command.
+void injectUsb(bool present); // Host harness only: simulated VBUS.
 #endif
 }
 #else

@@ -52,8 +52,20 @@ Separately, baseline blue/green pulses ran whenever awake, including idle.
   capture and log loss; configuration writes are deferred until capture stops.
   Existing capture then continues with explicitly unverified GPS, rather than
   hiding missing GPS messages or changing recording data. Idle off-USB also
-  audits periodically while awake; USB diagnostics do not trigger periodic
-  reconfiguration merely because a snapshot has aged.
+  audits periodically while awake (port closed, VBUS absent); USB diagnostics and
+  USB charging (VBUS present) never trigger periodic reconfiguration merely
+  because a snapshot has aged.
+- USB `TCB READ` is refused only for genuine flash/recording owners and for
+  operator-started GPS UART diagnostics (`GPS 10HZ TEST`, `GPS RESTORE`,
+  `GPS CONFIG`, `GPS SCAN`). Automatic wake, boot/wake audit and RAM-only
+  reconfiguration use UART1 only, write nothing to flash, and stay silent while
+  the binary stream is active, so they no longer refuse downloads; they finish
+  during or after the export. `TCB START` still waits for its own fresh verified
+  audit. Refusal reports include `gps_wake_active` and `gps_export_conflict`; the
+  latter identifies a GPS operation that actually blocks the export.
+- Text emitted before `TCB READ` arrives (for example the post-wake
+  `GPS STARTUP` notice) is not part of the export: hosts must discard input
+  before sending `TCB READ` and accept data only from the `TPX3` magic.
 - GPS STATUS distinguishes the historical last-applied profile from current
   readback state and its t_ms. Snapshots older than 15 s are labelled stale, not
   continuously verified. GPS CONFIG mismatches invalidate current status.

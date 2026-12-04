@@ -12,6 +12,8 @@ void begin() {}
 void update() {}
 bool handleCommand(const char*) { return false; }
 bool uartScanBusy() { return false; }
+bool exportConflict() { return false; }
+bool wakeActive() { return false; }
 bool hasFreshFix() { return false; }
 bool busy() { return false; }
 bool suspend() { return true; }

@@ -63,5 +63,25 @@ extern "C" unsigned firstConsole(){
   if(!refusalContains("gps_configuration_active=1"))return 13;
   GpsReceiver::mockConfigurationActive=false;GpsReceiver::mockProfileAuditActive=true;
   if(!refusalContains("gps_profile_audit_active=1"))return 14;
+  // Operator-started GPS 10HZ TEST/RESTORE remains a genuine export conflict.
+  if(!refusalContains("gps_export_conflict=1"))return 15;
+  // Automatic audit/start-up reconfiguration and standby wake are UART1-only.
+  GpsReceiver::mockProfileAutomatic=true;GpsReceiver::mockWakeActive=true;
+  const unsigned programs=SPI.programs,erases=SPI.erases;
+  Serial.used=0;Serial.output[0]=0;TcbDetail::lineSize=TcbDetail::lineAt=0;
+  if(!Tcb3Session::handleCommand("TCB READ") || !Tcb3Session::exporting())return 16;
+  for(unsigned n=0;n<200000 && Tcb3Session::exclusive();++n){loop();++mockTime;}
+  if(Tcb3Session::exclusive() || Serial.used<20 || memcmp(Serial.output,"TPX3",4) ||
+     strstr(Serial.output,"TCB ") || SPI.programs!=programs || SPI.erases!=erases)return 17;
+  // A refusal caused by a real owner still reports, but does not blame, GPS activity.
+  TcbDetail::pending=true;
+  if(!refusalContains("gps_profile_audit_active=1") || !refusalContains("gps_export_conflict=0"))return 18;
+#if TACTICPOD_REUSABLE
+  if(!refusalContains("gps_wake_active=1"))return 19;
+#else
+  if(!refusalOmits("gps_wake_active="))return 19;
+#endif
+  TcbDetail::pending=false;
+  GpsReceiver::mockProfileAuditActive=GpsReceiver::mockProfileAutomatic=GpsReceiver::mockWakeActive=false;
   return 0;
 }

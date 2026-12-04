@@ -884,7 +884,7 @@ void loop() {
   lastReadingMs = now;
   if (!imuReady) {
     // Show failures once per serial connection, even with streaming disabled.
-    if (Serial && !imuFailureReported) {
+    if (Serial && !imuFailureReported && !Recorder::exporting()) {
       Serial.print("ERROR: LSM6DS3TR-C initialisation failed, status=");
       Serial.print(imuStatus);
       Serial.println(". Check Sense board / IMU power / Wire1 address 0x6A.");
