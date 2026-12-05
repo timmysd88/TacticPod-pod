@@ -11,6 +11,10 @@ Silent receivers remain explicitly unmeasured and are never actively probed.
 Cached status and downloads do not wake GPS; recording and explicit UART
 diagnostics still wake it deliberately.
 See [behaviour, hardware limitations and acceptance tests](docs/usb-idle-gps.md).
+Bluetooth download admission uses fast provisional discovery and does not rescan
+all flash/recordings before VALIDATE. Strict TPX3/TCB3 CRC and app import
+validation remain in the GET/download path.
+See [Bluetooth download admission](docs/ble-download-admission.md).
 
 ## Current build: automatic RAM-only GPS 10Hz startup
 

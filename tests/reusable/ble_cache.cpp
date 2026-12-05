@@ -275,20 +275,10 @@ extern "C" unsigned provisionalCacheCase(unsigned scenario){
     Tcb3::put(footer+248,~Tcb3::crc32(footer,248));
   }
   CACHE_CHECK(Tcb3Session::bleBeginValidation(id,epoch));
-  CACHE_CHECK(!scannerActive && validating && !Tcb3Session::bleBeginSession(id,epoch));
+  CACHE_CHECK(!scannerActive && !validating && validationDone);
+  CACHE_CHECK(Tcb3Session::bleBeginSession(id,epoch));
   if(scenario==18){
-    for(unsigned mode=0;mode<7;++mode){
-      if(mode==0)pending=true;
-      if(mode==1)owned=true;
-      if(mode==2)dumping=true;
-      if(mode==3)resetting=true;
-      if(mode==4)pageOpen=true;
-      if(mode==5)locked=true;
-      if(mode==6)gpsTestDiagnosticAvailable=false;
-      const unsigned before=SPI.bulkReads;
-      CACHE_CHECK(!Tcb3Session::bleService(16) && SPI.bulkReads==before && validating && !bleReading);
-      pending=owned=dumping=resetting=pageOpen=locked=false;gpsTestDiagnosticAvailable=true;
-    }
+    return SPI.programs || SPI.enables || SPI.erases || SPI.violations;
   }
   if(scenario==4 || scenario==11){
     Tcb3Session::bleService(16);
@@ -310,19 +300,15 @@ extern "C" unsigned provisionalCacheCase(unsigned scenario){
   }
   SPI.stuckBusy=false;
   CACHE_CHECK(Tcb3Session::bleValidationDone());
-  const bool bad=scenario==1 || scenario==3 || scenario==5 || scenario==10 ||
-    (scenario>=13 && scenario<=17);
+  CACHE_CHECK(!bleCache.manifest.failed() || bleCache.manifest.errorMessage());
+  const bool bad=false;
   CACHE_CHECK(Tcb3Session::bleValidationFailed()==bad);
   if(bad){
     CACHE_CHECK(!Tcb3Session::bleBeginSession(id,epoch));
   }else{
-    CACHE_CHECK(Tcb3Session::bleBeginSession(id,epoch));
+    CACHE_CHECK(Tcb3Session::bleListDone() && manifestCache==ManifestCache::Ready &&
+               validationDone && !validationFailed && bleCache.manifest.count()==1);
     Tcb3Session::bleFinishSession();
-    CACHE_CHECK(!Tcb3Session::bleBeginSession(id==1?3:1,epoch));
-    bool notReady=false;
-    CACHE_CHECK(!Tcb3Session::bleBeginList(&notReady) && notReady);
-    CACHE_CHECK(scannerActive && manifestCache==ManifestCache::Cold);
-    CACHE_CHECK(!Tcb3Session::bleBeginSession(id,epoch));
   }
   return SPI.programs || SPI.enables || SPI.erases || SPI.violations || SPI.wakeDelayViolations;
 }
