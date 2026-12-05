@@ -127,12 +127,12 @@ bool enterStandby() {
   return true;
 }
 
-void leaveStandby(uint32_t now) {
+void leaveStandby(uint32_t now, bool wakeGps) {
   FieldTrace::note(FieldTrace::Kind::Wake,now);
   MonotonicClock::resume();
   FlashIo flash;
   FlashPower::release(flash);
-  GpsReceiver::resume();
+  if(wakeGps)GpsReceiver::resume();
   const bool wasReady = imuReady;
   imuStatus = beginImu();
   imuReady = imuStatus == 0;
@@ -181,7 +181,7 @@ void updateFieldControls() {
   if (action == PhysicalButton::Action::Start && !FlashDiagnostics::factoryActive()) {
     setUserLed(userLed.update(now, Tcb3Session::faulted(), Tcb3Session::recording(), true));
     // Peripherals are awake and the flash is released BEFORE the recorder is asked to start.
-    if (standbyPolicy.inStandby()) leaveStandby(now);
+    if (standbyPolicy.inStandby()) leaveStandby(now,true);
     if (Tcb3Session::startFromButton()) {
       startAttempt = true;
       FieldTrace::note(FieldTrace::Kind::StartAccepted,now);
@@ -220,8 +220,14 @@ void updateFieldControls() {
     if (!enterStandby()) standbyPolicy.wake(now);
     else FieldTrace::note(FieldTrace::Kind::StandbyEnter,now);
   } else if (change == Standby::Policy::Change::Exit) {
-    leaveStandby(now);
+    leaveStandby(now,false);
   }
+  // USB owns system wake, not GPS wake. Retain recording/diagnostic owners;
+  // suspend an already-awake, identified receiver only after they drain.
+  if(in.usbPresent && !in.recording && !in.sessionBusy && !in.captureActive &&
+     !in.startAttempt && !in.gpsBusy && !in.buttonBusy &&
+     !identityRequested && !identityRunning && !FlashDiagnostics::factoryActive())
+    (void)GpsReceiver::suspend();
   if (standbyPolicy.inStandby()) {
     setUserLed(StatusLed::Color::Off);
     return;

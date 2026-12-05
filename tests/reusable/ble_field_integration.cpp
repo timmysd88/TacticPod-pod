@@ -42,6 +42,35 @@ bool warmBleCache(){
   return manifestCache==ManifestCache::Ready;
 }
 
+extern "C" unsigned usbDeferredBleCase(){
+  BatteryRuntime::injectUsb(true);reusableReceiver.sleeping=true;
+  Serial.connected=true;setup();waitIdle();runMs(5000);
+  if(!suspended || Serial1.beginCalls || Serial1.writeCalls || !warmBleCache())return 1;
+  mockButtonLow=true;runMs(120);mockButtonLow=false;runMs(150);
+  mockButtonLow=true;runMs(120);mockButtonLow=false;runMs(100);
+  if(!BleRuntime::active() || !fieldBle.entrySafe || fieldBle.begins!=1)return 2;
+  fieldBle.link=true;runMs(20);
+  if(!Tcb3Session::bleBeginList())return 3;
+  for(unsigned n=0;n<10000 && !Tcb3Session::bleListDone();++n)Tcb3Session::bleService(16);
+  if(!Tcb3Session::bleListDone() || Tcb3Session::bleListFailed() || Tcb3Session::bleSessionCount()!=3)return 4;
+  Tcb3Session::bleFinishList();
+  const auto* entry=Tcb3Session::bleSession(0);
+  if(!entry || !Tcb3Session::bleBeginSession(entry->sessionId,entry->resetEpoch))return 5;
+  for(unsigned n=0;n<10000 && !Tcb3Session::bleTransferDone();++n){
+    Tcb3Session::bleService(16);unsigned length=0;
+    const uint8_t* packet=Tcb3Session::blePacket(length);
+    if(packet){
+      if(usbSize+length>sizeof(usbBytes))return 6;
+      memcpy(usbBytes+usbSize,packet,length);usbSize+=length;Tcb3Session::bleReleasePacket();
+    }
+  }
+  if(!Tcb3Session::bleTransferDone() || Tcb3Session::bleTransferFailed())return 7;
+  Tcb3Session::bleFinishSession();fieldBle.link=false;runMs(30);
+  return !fieldBle.aborts || !fieldBle.resets || Serial1.beginCalls || Serial1.writeCalls ||
+    reusableReceiver.wakes || !reusableReceiver.sleeping || !suspended ||
+    SPI.programs || SPI.erases || SPI.violations?8:0;
+}
+
 extern "C" unsigned bulkReadCase(unsigned c){
   using namespace TcbDetail;
   static uint8_t output[Tcb3::Page];

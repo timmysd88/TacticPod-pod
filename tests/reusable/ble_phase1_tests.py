@@ -17,6 +17,16 @@ recorded = decode_image(seed)['sessions'][0]
 machine = Native(elf)
 machine.call('reusableInit')
 machine.m.mem_write(machine.s['SPI'], seed)
+assert machine.call('usbDeferredBleCase', limit=4000000000) == 0, 'BLE from USB-deferred GPS'
+image, issues = decode_packets(machine.get('usbBytes', machine.word('usbSize')))
+assert not issues
+sessions = decode_image(image)['sessions']
+assert len(sessions) == 1 and not sessions[0]['issues'] and sessions[0]['raw'] == recorded['raw']
+assert bytes(machine.m.mem_read(machine.s['SPI'], len(seed))) == seed
+print('PASS: BLE entry/LIST/GET/exit after USB-deferred boot never initializes or wakes GPS', flush=True)
+machine = Native(elf)
+machine.call('reusableInit')
+machine.m.mem_write(machine.s['SPI'], seed)
 assert machine.call('preparationLedCase', 9, limit=4000000000) == 0, 'release during preparation with BLE enabled'
 assert bytes(machine.m.mem_read(machine.s['SPI'], len(seed))) == seed
 print('PASS: release during preparation starts one session without entering BLE or standby', flush=True)

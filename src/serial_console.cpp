@@ -64,7 +64,8 @@ void printMenu() {
   else Serial.println("  RECORD RESET - fast logical reset (then RECORD RESET CONFIRM); hides all recordings");
   Serial.println("  DIAG         - display JEDEC and SFDP information once (while idle)");
   Serial.println("  DIAG ID      - read-only raw flash identity/SFDP evidence (OBS/COMP stopped)");
-  Serial.println("  GPS ON / GPS OFF / GPS STATUS - GPS output (OFF at boot); UART always receives");
+  if(Tcb3Test::Reusable)Serial.println("  GPS ON / GPS OFF / GPS STATUS - cached while suspended; no receiver wake");
+  else Serial.println("  GPS ON / GPS OFF / GPS STATUS - GPS output (OFF at boot); UART always receives");
   Serial.println("  GPS RAW      - capture 10 seconds of UART bytes without configuring GPS");
   Serial.println("  GPS SCAN     - stopped-only, receive-only six-baud scan; restores 38400");
   Serial.println("  GPS RATE     - measure separate GGA/RMC cadence for 15 seconds, no fix needed");
@@ -78,7 +79,8 @@ void printMenu() {
     Serial.println("  TCB DURATION seconds|UNLIMITED - stopped only, 1..1800 or until stop; default 120; drain deadline 60 seconds");
     Serial.println("  BUTTON D0: hold 3s to start; tap, release, then hold 3s within 5s to stop");
     Serial.println("  FIELD EVENTS - drain bounded timestamped RAM events while stopped; overwritten count explicit");
-    Serial.println("  Button starts record until stopped. Idle off-USB: System ON standby (GPS UART/IMU/flash/LED off); USB keeps it awake");
+    Serial.println("  Button starts record until stopped. Idle off-USB: System ON standby; USB wakes system, not GPS");
+    Serial.println("  Boot passively identifies/sleeps awake GPS; silent GPS stays unmeasured. TCB START/UART diagnostics wake it");
     Serial.println("  BAT STATUS - raw/filtered voltage, estimated charge + category (UNKNOWN unless trusted), trust, protection; no battery presence inference");
     Serial.println("  BAT CAL measured_mV / BAT MODE USB|CELL - stopped-only RAM calibration/arming");
     Serial.println("  BAT LIMITS warn stop hard recover - stopped-only millivolt thresholds");

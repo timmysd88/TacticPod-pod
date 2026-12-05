@@ -19,12 +19,12 @@ seed=(ROOT/'tests/reusable/fixtures/physical-three-sessions.bin').read_bytes()
 names=('actual PMREQ, flash sleep and full profile admission','factory baud and lost RAM profile recovery',
        'failed wake blocks capture, explicit retry recovers','baud rejection blocks capture, explicit retry recovers',
        'admission/recording/export/reset/identity owners refuse standby','RAW diagnostic refuses standby','stuck sleep TX rolls back flash sleep',
-       'short sleep TX rolls back flash sleep','MCU-only reset wakes a sleeping GPS safely',
+       'short sleep TX rolls back flash sleep','deliberate preparation after a sleeping MCU reset wakes GPS safely',
        'repeated sleep/wake preserves idle and stored prefix','unidentified firmware refuses PMREQ',
        'UART recovery excludes competing diagnostics',
        'stale one-byte DMA completion cannot mask a stuck wake TX',
        'boot wake recovery respects a latched UART diagnostic fault',
-       'USB connect from standby admits TCB READ during automatic GPS wake/audit; record after download',
+       'USB connect from standby keeps GPS asleep and admits TCB READ; record after download',
        'USB charging with port closed runs no periodic GPS audits; download admitted immediately',
        'manual GPS 10HZ TEST/RESTORE/CONFIG/SCAN refuse TCB READ with export conflict',
        'diagnostics muted during repeated, interrupted and reconnected downloads')
@@ -47,10 +47,75 @@ for c,name in cases:
         sessions=decode_image(image)['sessions']
         assert [s['raw'] for s in sessions[:len(seed_doc['sessions'])]]==[s['raw'] for s in seed_doc['sessions']]
         if c&63==14:
-            # Admitted on the first TCB READ after USB connect, while the GPS wake/audit is still running.
+            # Admitted on the first TCB READ after USB connect, without a GPS wake.
             assert info[5]<=50,info[5]
             print('  admission %d ms after USB connect'%info[5],flush=True)
         if c&63==15:assert info[2]==0
         if c&63==17:assert info[3]==2 and 0<info[4]<info[0]
         print('  export',info[0],'bytes,',len(sessions),'sessions; checksum %08x'%info[1],flush=True)
     print('PASS:',name+(' [%s]'%chip if c>=14 else ''),flush=True)
+usb_cases=((0,'USB connected during awake idle'),(1,'standby, cached commands, downloads and repeated cable cycles'),
+           (2,'USB MCU reset preserves sleeping GPS'),(3,'USB cold power-on identifies and suspends awake GPS'),
+           (4,'USB connection/disconnection during active recording'),(5,'button recording after USB disconnection'),
+           (6,'USB connection during deliberate GPS preparation'),(7,'TCB START from USB-deferred boot'))
+usb_cases+=tuple((16+i,'explicit '+name+' from deferred USB boot') for i,name in
+                 enumerate(('GPS RAW','GPS RATE','GPS SCAN','GPS CONFIG','GPS 10HZ TEST','GPS RESTORE','UART LOOPBACK TEST')))
+usb_cases+=((23,'queued GPS diagnostic fails explicitly when receiver is missing'),)
+for chip in (0,64):
+    for c,name in usb_cases:
+        m=Native(elf);m.call('reusableInit');m.m.mem_write(m.s['SPI'],seed)
+        code=m.call('usbIdleCase',c+chip,limit=4000000000)
+        if code:print(m.get('Serial',30000)[8:].split(b'\0',1)[0].decode('utf-8','replace'))
+        assert code==0,(name,'Winbond' if chip else 'XTX','line',code)
+        assert bytes(m.m.mem_read(m.s['SPI'],len(seed)))==seed
+        assert bytes(m.m.mem_read(m.s['SPI']+0xfff000,4096))==b'\xa5'*4096
+        if m.word('usbSize'):
+            image,issues=decode_packets(m.get('usbBytes',m.word('usbSize')));assert not issues
+            assert image==bytes(m.m.mem_read(m.s['SPI'],len(image)))
+            sessions=decode_image(image)['sessions']
+            assert [s['raw'] for s in sessions[:len(seed_doc['sessions'])]]==[s['raw'] for s in seed_doc['sessions']]
+            assert all(not s['issues'] for s in sessions)
+        print('PASS:',name,'[Winbond]' if chip else '[XTX]',flush=True)
+boot_cases=('battery cold boot suspends awake GPS without a fix/profile',
+            'USB cold boot suspends awake GPS without a fix/profile',
+            'MCU reset preserves sleeping GPS without TX',
+            'factory-baud autonomous startup is suspended',
+            'missing GPS remains unknown without TX',
+            'silent awake GPS remains unknown without TX',
+            'unsupported firmware receives no PMREQ',
+            'unsupported protocol receives no PMREQ',
+            'bad passive checksum does not authorize TX',
+            'recording preempts boot and later sleeps normally',
+            'download during boot preserves baseline bytes and checksum',
+            'USB unplug during boot does not cancel safe suspension',
+            'repeated sleeping resets and timer wrap never transmit',
+            'recording after unplug verifies profile and returns to sleep',
+            'explicit GPS CONFIG preempts boot suspension',
+            'isolated UART loopback preempts boot without GPS wake',
+            'RX start timeout fails closed and preserves USB download',
+            'RX stop timeout fails closed and preserves USB download',
+            'RX flush timeout fails closed and preserves USB download',
+            'stale DMA amount cannot verify stuck boot TX',
+            'TX stop timeout fails closed and preserves USB download',
+            'unresponsive MON-VER remains unknown without PMREQ',
+            'disabled output causes no active fallback',
+            'cached USB commands during boot never transmit to GPS',
+            'repeated cable changes during boot do not start recording',
+            'late normal-baud autonomous startup is suspended',
+            'unexpected baud remains unknown without TX',
+            'checksum-valid empty/unknown sentence cannot authorize TX')
+for chip in (0,64):
+    for c,name in enumerate(boot_cases):
+        m=Native(elf);m.call('reusableInit');m.m.mem_write(m.s['SPI'],seed)
+        code=m.call('bootSleepCase',c+chip,limit=4000000000)
+        if code:print(m.get('Serial',30000)[8:].split(b'\0',1)[0].decode('utf-8','replace'))
+        assert code==0,(name,'Winbond' if chip else 'XTX','line',code)
+        assert bytes(m.m.mem_read(m.s['SPI'],len(seed)))==seed
+        assert bytes(m.m.mem_read(m.s['SPI']+0xfff000,4096))==b'\xa5'*4096
+        if m.word('usbSize'):
+            image,issues=decode_packets(m.get('usbBytes',m.word('usbSize')));assert not issues
+            assert image==bytes(m.m.mem_read(m.s['SPI'],len(image)))
+            assert all(not s['issues'] for s in decode_image(image)['sessions'])
+        info=struct.unpack('<4I',m.get('bootInfo',16))
+        print('  boot completed %d ms; RX %d bytes; MON-VER %d; PMREQ %d'%info,flush=True)
+        print('PASS:',name,'[Winbond]' if chip else '[XTX]',flush=True)

@@ -13,9 +13,50 @@ void reusableObservation(const uint8_t*,unsigned);
 // transaction model. No production GPS readiness check is bypassed.
 struct PowerReceiver : ProfileModel::Receiver {
   bool sleeping=false,factoryWake=false,missing=false,rejectBaud=false;
+  bool bootOutput=true,bootBadChecksum=false,bootSilentVersion=false,bootBadProtocol=false;
+  bool bootOtherSentence=false;
+  uint32_t autonomousAt=0,lastBootOutput=0;
+  unsigned bootHandled=0;
   unsigned sleeps=0,wakes=0,baudChanges=0;
   PowerReceiver():ProfileModel::Receiver(0){}
+  void bootInput(const uint8_t* p,unsigned n){
+    if(mockUarte.ENABLE!=8 || mockUarte.RXD.MAXCNT!=1024 || mockUarte.EVENTS_RXTO)return;
+    const unsigned count=mockUarte.RXD.AMOUNT;
+    if(count+n>1024){++invalid;return;}
+    memcpy(reinterpret_cast<uint8_t*>(uintptr_t(mockUarte.RXD.PTR))+count,p,n);
+    mockUarte.RXD.AMOUNT=count+n;mockUarte.EVENTS_RXDRDY=1;
+    if(count+n==1024)mockUarte.EVENTS_ENDRX=1;
+  }
+  void bootService(){
+    const bool matched=(db[22]==38400 && mockUarte.BAUDRATE==UARTE_BAUDRATE_BAUDRATE_Baud38400) ||
+                       (db[22]==9600 && mockUarte.BAUDRATE==UARTE_BAUDRATE_BAUDRATE_Baud9600);
+    if(bootHandled<mockUarte.rawWriteCalls && bootHandled<16){
+      const unsigned n=mockUarte.rawSizes[bootHandled];
+      const uint8_t* p=mockUarte.rawWrites[bootHandled++];
+      if(mockUarte.stuckRawTx || missing || !matched)return;
+      if(sleeping){++wakes;sleeping=false;}
+      if(n==8 && p[2]==10 && p[3]==4 && !bootSilentVersion){
+        uint8_t version[100]{};
+        memcpy(version,"ROM SPG 5.10 (7b202e)",21);
+        memcpy(version+40,scenario==104?"FWVER=SPG 5.20":"FWVER=SPG 5.10",14);
+        memcpy(version+70,bootBadProtocol?"PROTVER=34.20":"PROTVER=34.10",13);
+        const unsigned size=makeUbx(10,4,version,sizeof(version));
+        bootInput(configFrame,size);
+      }else if(n==24 && p[2]==2 && p[3]==0x41){
+        uint8_t expected[24];GpsPower::sleepPacket(expected);
+        if(memcmp(p,expected,24))++invalid;
+        ++sleeps;sleeping=true;
+      }else if(n!=8 || p[2]!=10 || p[3]!=4)++invalid;
+    }
+    if(!boot.active() || sleeping || missing || !bootOutput || !matched ||
+       millis()<autonomousAt || uint32_t(millis()-lastBootOutput)<500)return;
+    prepareRateNmea(false,millis(),false,false,!bootBadChecksum);
+    if(bootOtherSentence)prepareNmea("",true);
+    bootInput(reinterpret_cast<const uint8_t*>(sentence),strlen(sentence));
+    Serial1.rx="";lastBootOutput=millis();
+  }
   void service(){
+    bootService();
     if(handled>=Serial1.writeCalls || handled>=256)return;
     const uint8_t* p=Serial1.writes[handled];const unsigned n=Serial1.writeSizes[handled];
     if(n==24 && p[2]==2 && p[3]==0x41){

@@ -2,6 +2,16 @@
 
 Arduino / PlatformIO IMU test for the original Seeed Studio XIAO nRF52840 Sense.
 
+## Reusable USB idle power
+
+Reusable USB/BLE builds keep a suspended GPS asleep when USB wakes the system.
+Cold boot/reset passively listens with TX HIGH, then identifies and suspends an
+awake supported GPS without waiting for a fix or configuring its recording profile.
+Silent receivers remain explicitly unmeasured and are never actively probed.
+Cached status and downloads do not wake GPS; recording and explicit UART
+diagnostics still wake it deliberately.
+See [behaviour, hardware limitations and acceptance tests](docs/usb-idle-gps.md).
+
 ## Current build: automatic RAM-only GPS 10Hz startup
 
 After checksum-valid GPS communication and idle flash/recording diagnostics,
@@ -34,7 +44,8 @@ profile and verifies it. Failures automatically attempt rollback; an unverified
 rollback retains the original snapshot for retry. The snapshot is in XIAO RAM
 only and is lost on reset/reflash, so an independently powered GPS can outlive
 it. RESTORE leaves the original settings active for the rest of that boot;
-the next board startup reapplies 10Hz. A GPS-only power cycle reloads its own
+the next deliberate recording preparation (or engineering-build startup) reapplies
+10Hz. A GPS-only power cycle reloads its own
 persistent/default settings and does not restart the board's startup job.
 Both explicit commands reject recording/busy states.
 See [exact key table, bandwidth and rollback limits](docs/gps-10hz.md).

@@ -62,6 +62,12 @@ extern "C" unsigned fieldCase(unsigned c) {
     if(!GpsReceiver::preparationFailed() || GpsProfile::currentVerified())return 42;
     return 0;
   }
+  if(c==2 || c==3){
+    GpsReceiver::prepareRecording();
+    const uint32_t at=millis();
+    while(GpsReceiver::busy() && uint32_t(millis()-at)<45000)cycle();
+    if(!GpsReceiver::recordingReady())return 99;
+  }
   if(c==2) { // A receiver reset during standby is discovered/recovered on wake.
     memcpy(reusableReceiver.db,ProfileModel::desired,sizeof(reusableReceiver.db));
     if(!GpsProfile::startCheck(false))return 20;
@@ -152,6 +158,8 @@ extern "C" unsigned preparationLedCase(unsigned c) {
   Serial.connected=true;setup();waitIdle();
   BatteryRuntime::inject(4000,true);
   const uint32_t bootAt=millis();
+  // This fixture intentionally needs an awake, verified pre-recording profile.
+  GpsReceiver::prepareRecording();
   while((!GpsProfile::currentVerified() || GpsReceiver::busy()) &&
         uint32_t(millis()-bootAt)<45000)cycle();
   if(!GpsProfile::currentVerified() || GpsReceiver::busy())return 101;

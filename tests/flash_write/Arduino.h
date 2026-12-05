@@ -5,6 +5,7 @@
 #include <math.h>
 #define PIN_A0 0
 #define INPUT_PULLUP 2
+#define INPUT 0
 #define PIN_SERIAL1_RX 7
 #define PIN_SERIAL1_TX 6
 typedef uint8_t byte;
@@ -16,6 +17,11 @@ typedef uint8_t byte;
 #include "../../.pio-core/packages/framework-arduinoadafruitnrf52/cores/nRF5/nordic/nrfx/mdk/nrf52840_bitfields.h"
 void mockStopRx();
 void mockStartRx();
+inline void mockBootStopRx();
+inline void mockBootStartRx();
+inline void mockBootFlushRx();
+inline void mockBootStartTx();
+inline void mockBootStopTx();
 struct MockTask {
   void (*callback)();
   MockTask(void (*fn)()) : callback(fn) {}
@@ -27,17 +33,43 @@ struct MockW1C {
   void operator=(uint32_t mask) { bits &= ~mask; }
 };
 struct MockUarte {
-  struct { uint32_t AMOUNT = 0; } TXD;
+  struct { uint32_t PTR = 0, MAXCNT = 0, AMOUNT = 0; } TXD;
   struct { uint32_t PTR = 0, MAXCNT = 0, AMOUNT = 0; } RXD;
   struct { uint32_t RXD = 0, TXD = 0; } PSEL;
   uint32_t EVENTS_ENDTX = 0, EVENTS_ENDRX = 0, EVENTS_RXSTARTED = 0, EVENTS_RXTO = 0, EVENTS_ERROR = 0;
+  uint32_t EVENTS_RXDRDY=0, EVENTS_TXSTOPPED=0, SHORTS=0;
   uint32_t ENABLE = 0, BAUDRATE = 0, CONFIG = 0, INTENSET = 0, INTENCLR = 0;
   MockW1C ERRORSRC;
-  MockTask TASKS_STOPRX{mockStopRx}, TASKS_STARTRX{mockStartRx};
+  MockTask TASKS_STOPRX{mockBootStopRx}, TASKS_STARTRX{mockBootStartRx};
+  MockTask TASKS_FLUSHRX{mockBootFlushRx}, TASKS_STARTTX{mockBootStartTx}, TASKS_STOPTX{mockBootStopTx};
   bool stuckStop = false, stuckStart = false;
+  bool stuckFlush=false,stuckRawTx=false,stuckTxStop=false;
+  unsigned rawWriteCalls=0;
+  uint8_t rawWrites[16][24]{};
+  unsigned rawSizes[16]{};
   unsigned stopCalls = 0, startCalls = 0;
 };
 extern MockUarte mockUarte;
+inline void mockBootStopRx(){
+  mockStopRx();
+  if(mockUarte.RXD.MAXCNT==1024 && mockUarte.EVENTS_RXTO)mockUarte.EVENTS_ENDRX=1;
+}
+inline void mockBootStartRx(){
+  mockStartRx();
+  if(mockUarte.RXD.MAXCNT==1024 && mockUarte.EVENTS_RXSTARTED)mockUarte.RXD.AMOUNT=0;
+}
+inline void mockBootFlushRx(){
+  if(!mockUarte.stuckFlush){mockUarte.RXD.AMOUNT=0;mockUarte.EVENTS_ENDRX=1;}
+}
+inline void mockBootStartTx(){
+  const unsigned n=mockUarte.TXD.MAXCNT,i=mockUarte.rawWriteCalls++;
+  if(i<16 && n<=24){
+    memcpy(mockUarte.rawWrites[i],reinterpret_cast<const uint8_t*>(uintptr_t(mockUarte.TXD.PTR)),n);
+    mockUarte.rawSizes[i]=n;
+  }
+  if(!mockUarte.stuckRawTx){mockUarte.TXD.AMOUNT=n;mockUarte.EVENTS_ENDTX=1;}
+}
+inline void mockBootStopTx(){if(!mockUarte.stuckTxStop)mockUarte.EVENTS_TXSTOPPED=1;}
 #define NRF_UARTE0 (&mockUarte)
 #define HEX 16
 #define LOW 0
@@ -81,6 +113,8 @@ inline void mockCaptureClock() {
 }
 #define NRF_TIMER4 (&mockClockTimer)
 #define TIMER4_IRQn 4
+#define UARTE0_UART0_IRQn 2
+inline void NVIC_DisableIRQ(int) {}
 inline void NVIC_ClearPendingIRQ(int) {}
 inline void NVIC_SetPriority(int, int) {}
 inline void NVIC_EnableIRQ(int) {}
@@ -88,8 +122,11 @@ inline uint32_t __get_PRIMASK() { return mockPrimask; }
 inline void __disable_irq() { mockPrimask = 1; }
 inline void __enable_irq() { mockPrimask = 0; }
 static uint8_t mockPinLevels[33] = {};
+static unsigned mockGpsLowParks = 0;
 inline void digitalWrite(uint8_t pin, uint8_t value) { if(pin<33)mockPinLevels[pin]=value; if (pin == LED_RED) ++mockRedWrites; }
-inline void pinMode(uint8_t, uint8_t) {}
+inline void pinMode(uint8_t pin, uint8_t mode) {
+  if(pin==PIN_SERIAL1_TX && mode==OUTPUT && mockPinLevels[pin]!=HIGH)++mockGpsLowParks;
+}
 // Host model of D0: LOW when pressed. delay() only advances simulated time.
 static bool mockButtonLow = false;
 static unsigned mockDelayCalls = 0, mockSerialPins = 0;
@@ -166,11 +203,13 @@ struct MockUart {
   size_t writeSizes[256] = {};
   unsigned endCalls = 0, beginCalls = 0;
   void end() {
+    if(mockPinLevels[PIN_SERIAL1_TX]!=HIGH)++mockGpsLowParks;
     ++endCalls; baud = 0; mockUarte.ENABLE = 0; mockUarte.RXD.AMOUNT = 0;
     mockUarte.PSEL.RXD = 0xFFFFFFFFUL; mockUarte.PSEL.TXD = 0xFFFFFFFFUL;
   }
   void begin(unsigned long value) {
     ++beginCalls;
+    mockUarte.EVENTS_ENDTX=0; // The BSP clears the event before enabling TX IRQs.
     baud = value; mockUarte.ENABLE = 8;
     mockUarte.BAUDRATE = value == 38400 ? UARTE_BAUDRATE_BAUDRATE_Baud38400 : UARTE_BAUDRATE_BAUDRATE_Baud9600;
     mockUarte.PSEL.RXD = 44; mockUarte.PSEL.TXD = 43;
