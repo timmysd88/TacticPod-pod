@@ -126,6 +126,12 @@ public:
   unsigned count() const {return entryCount;}
   const ManifestEntry* entry(unsigned index) const {return index<entryCount?entries+index:nullptr;}
   const char* errorMessage() const {return error;}
+  void admitSelected(const ManifestEntry& candidate){
+    if(done() && !failed() && !overflow()){
+      entries[0]=candidate;entries[0].flags=3U;
+      entryCount=1;
+    }
+  }
 private:
   enum class Phase:uint8_t {Marker,MarkerTail,CleanPrefix,EpochProbe,Probe,Header,Data,Footer,Done,Fault};
   Port port{};

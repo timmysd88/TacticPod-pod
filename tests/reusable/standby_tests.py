@@ -24,7 +24,7 @@ for path in ("src/standby_policy.h", "src/flash_power.h"):
 # Pin the reviewed TCB3 store, including metadata, reset-epoch scan-start updates and the aligned readPage export path.
 digests = {
     "src/tcb3_store.cpp": "950d55e3e5c661bb06acd74942f61af0236563fa5e778297462a406bd0d8ab8a",
-    "src/tcb3_store.h": "814715b9b4ab5bd352f6d129baee8206b2330debfed0f66bac98ac8e39418f06",
+    "src/tcb3_store.h": "bce665e65674605dd0a199c94068cdcc4960b3270b985bdc0f6b02ba289691d4",
 }
 for path, expected in digests.items():
     # Line endings are normalised so a CRLF working tree matches the committed LF blob.

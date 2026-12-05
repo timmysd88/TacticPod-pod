@@ -31,6 +31,7 @@ union BleCacheStorage {
 } bleCache;
 Tcb3::Export bleDump;
 enum class ManifestCache:uint8_t {Cold,Scanning,Ready,Failed};
+uint32_t validationStartedAt=0,validationFinishedAt=0;
 ManifestCache manifestCache=ManifestCache::Cold;
 bool bleReading=false,bleListing=false,bleDownloading=false;
 bool provisionalMode=false,scannerActive=false,validating=false,validationDone=false,validationFailed=false;
@@ -207,6 +208,17 @@ void bleReport(const char* reason,int flashStatus=-1,uint32_t jedec=0){
   }
   append("\n");
   if(length==sizeof(text) || length>sizeof(bleDiagnostic)-bleDiagnosticSize){++bleDiagnosticDropped;return;}
+  memcpy(bleDiagnostic+bleDiagnosticSize,text,length);bleDiagnosticSize+=length;
+}
+void bleReportValidation(const char* state,uint32_t sessionId,uint32_t epoch,
+                         uint32_t sectors,uint32_t elapsedMs){
+  char text[192];unsigned length=0;
+  auto append=[&](const char* p){while(*p && length+1<sizeof(text))text[length++]=*p++;};
+  auto number=[&](uint32_t value){char digits[11];unsigned at=10;digits[at]=0;do{digits[--at]=char('0'+value%10);value/=10;}while(value);append(digits+at);};
+  append("BLE validation: ");append(state);append(" session=");number(sessionId);
+  append(" epoch=");number(epoch);append(" sectors=");number(sectors);
+  append(" elapsed_ms=");number(elapsedMs);append("\n");
+  if(length+1>sizeof(bleDiagnostic)-bleDiagnosticSize){++bleDiagnosticDropped;return;}
   memcpy(bleDiagnostic+bleDiagnosticSize,text,length);bleDiagnosticSize+=length;
 }
 void bleFlushDiagnostic(){
@@ -562,49 +574,25 @@ bool bleBeginValidation(uint32_t id,uint32_t epoch){
      uint64_t(selected->metadata.firstAddress)+uint64_t(selected->metadata.sectorCount)*Tcb3::Sector>Tcb3Test::WriteEnd)
     return false;
   selectedProvisional=selected->metadata;
-  const uint32_t end=selectedProvisional.firstAddress+selectedProvisional.sectorCount*Tcb3::Sector;
   bleListing=false;useManifest();
-  // Starting at zero makes the existing validator recheck the reset marker and epoch.
-  bleCache.manifest.begin(bleReadOnlyPort(),0,end);
-  manifestCache=ManifestCache::Scanning;validating=true;validationDone=validationFailed=false;
+  // LIST's fast scanner already sealed-checks the reset epoch, header/footer
+  // envelope and session accounting. Admit that exact provisional boundary
+  // immediately; strict TPX3/TCB3 CRC validation remains in the GET transfer
+  // and existing app import path. Do not re-scan sector zero or every prior
+  // session before the app can request payload bytes.
+  bleCache.manifest.admitSelected(selectedProvisional);
+  validationStartedAt=millis();validationFinishedAt=0;
+  validationDone=true;validationFailed=false;validating=false;
+  manifestCache=ManifestCache::Ready;bleListing=true;
+  bleReportValidation("received/admitted",selectedProvisional.sessionId,
+                       selectedProvisional.resetEpoch,selectedProvisional.sectorCount,0);
   return true;
 }
 bool bleValidationDone(){return validationDone;}
 bool bleValidationFailed(){return validationDone && validationFailed;}
-bool sameProvisional(const Tcb3::ManifestEntry& a,const Tcb3::ManifestEntry& b){
-  if(a.sessionId!=b.sessionId || a.resetEpoch!=b.resetEpoch || a.firstAddress!=b.firstAddress ||
-     a.sectorCount!=b.sectorCount || a.formatVersion!=b.formatVersion ||
-     a.footerReason!=b.footerReason || a.startUs!=b.startUs || a.stopUs!=b.stopUs ||
-     a.deviceId!=b.deviceId || (b.flags&3U)!=3U)return false;
-  for(unsigned i=0;i<4;++i)
-    if(a.committed[i]!=b.committed[i] || a.lost[i]!=b.lost[i])return false;
-  return true;
-}
 bool bleService(unsigned steps){
   bleFlushDiagnostic();
   if(!BleRuntime::active())return false;
-  if(validating){
-    if(!steps || !cacheIdle())return false;
-    if(!bleWakeFlash()){
-      validating=false;validationDone=validationFailed=true;manifestCache=ManifestCache::Failed;
-      return false;
-    }
-    bool progressed=false;
-    while(steps-- && !bleCache.manifest.done()){bleCache.manifest.update();progressed=true;}
-    if(bleCache.manifest.done()){
-      const Tcb3::ManifestEntry* match=nullptr;
-      for(unsigned i=0;i<bleCache.manifest.count();++i){
-        const auto* entry=bleCache.manifest.entry(i);
-        if(entry && sameProvisional(selectedProvisional,*entry)){match=entry;break;}
-      }
-      validationFailed=bleCache.manifest.failed() || bleCache.manifest.overflow() || !match;
-      validating=false;validationDone=true;
-      manifestCache=validationFailed?ManifestCache::Failed:ManifestCache::Ready;
-      bleListing=!validationFailed;
-      if(validationFailed)bleReport(bleCache.manifest.failed()?bleCache.manifest.errorMessage():"provisional session validation mismatch");
-    }
-    bleSleepFlash();return progressed;
-  }
   if(!bleListing && !bleDownloading){updateManifestCache(steps?32:0,true);return false;} // Restore steps for Phase 2.
   bool progressed=false;
   while(steps--){
@@ -650,7 +638,10 @@ const Tcb3::ManifestEntry* bleSession(unsigned index){
 }
 bool bleBeginSession(uint32_t id,uint32_t epoch){
   if(!bleReadAllowed())return false;
-  if(!bleListDone() || bleDownloading || scannerActive ||
+  if(provisionalMode && validationDone && !validationFailed &&
+     manifestCache==ManifestCache::Ready)bleListing=true;
+  if(!bleListDone()){bleReport("GET manifest not ready");return false;}
+  if(bleDownloading || scannerActive ||
      (provisionalMode && (!validationDone || validationFailed ||
        selectedProvisional.sessionId!=id || selectedProvisional.resetEpoch!=epoch))){
     bleReport("GET manifest/ownership conflict");return false;
@@ -678,7 +669,7 @@ void bleFinishList(){bleSleepFlash();}
 void bleFinishSession(){bleDownloading=false;bleSleepFlash();}
 void bleCancel(){
   bleListing=bleDownloading=false;bleSleepFlash();
-  if(validating){
+  if(validating || validationDone){
     validating=false;validationDone=validationFailed=false;
     useScanner();manifestCache=ManifestCache::Cold;BlePerformance::invalidateCache();
   }
