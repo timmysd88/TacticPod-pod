@@ -9,14 +9,14 @@ struct DiagnosticStatus {
   unsigned long checksumFail;
 };
 DiagnosticStatus diagnosticStatus();
-void begin();
+void begin();    // Reusable USB boot defers UART; receiver power is not inferred.
 void update();
 bool handleCommand(const char* line);
 bool hasFreshFix();
 // Standby support: MAX-M10S software standby, VCC/V_IO remain supplied.
 bool busy();      // Start-up profile, scan, config or rate measurement still running.
 bool suspend();   // Guarded PMREQ then UART stop; false on ownership/TX failure.
-void resume();    // Bounded UART wake/baud recovery, then fresh RAM profile verification.
+void resume();    // Deliberate recording/diagnostic wake, not USB system wake.
 // True while SCAN, CONFIG or profile changes require flash/recording idle.
 bool uartScanBusy();
 bool uartScanActive();

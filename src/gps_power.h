@@ -29,7 +29,7 @@ inline bool supported(const uint8_t* p,size_t n) {
     if(!memcmp(p+i,fw,sizeof(fw)-1) && (p[i+sizeof(fw)-1]==0 || p[i+sizeof(fw)-1]==' '))return true;
   return false;
 }
-enum class State : uint8_t { Awake, Asleep, Edge, Settle, Version, VersionWait,
+enum class State : uint8_t { Awake, Asleep, Deferred, Edge, Settle, Version, VersionWait,
   Baud, BaudDrain, Readback, ReadbackWait, Ready, Failed };
 class Controller {
  public:
@@ -39,6 +39,8 @@ class Controller {
   bool ready() const {return state==State::Ready;}
   const char* error() const {return reason;}
   void asleep(){state=State::Asleep;reason="standby requested; current unmeasured";}
+  void defer(){state=State::Deferred;reason="USB boot deferred; receiver power unmeasured";}
+  void uartDiagnostic(){state=State::Awake;reason="isolated UART diagnostic; receiver power unmeasured";}
   void beginWake(uint32_t now){state=State::Edge;started=at=now;attempt=0;changed=false;reason="waking";}
   // Frames must already have passed the shared bounded UBX checksum parser.
   void onFrame(uint8_t cls,uint8_t id,const uint8_t* p,size_t n,uint32_t now) {

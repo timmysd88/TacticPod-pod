@@ -88,8 +88,11 @@ inline uint32_t __get_PRIMASK() { return mockPrimask; }
 inline void __disable_irq() { mockPrimask = 1; }
 inline void __enable_irq() { mockPrimask = 0; }
 static uint8_t mockPinLevels[33] = {};
+static unsigned mockGpsLowParks = 0;
 inline void digitalWrite(uint8_t pin, uint8_t value) { if(pin<33)mockPinLevels[pin]=value; if (pin == LED_RED) ++mockRedWrites; }
-inline void pinMode(uint8_t, uint8_t) {}
+inline void pinMode(uint8_t pin, uint8_t mode) {
+  if(pin==PIN_SERIAL1_TX && mode==OUTPUT && mockPinLevels[pin]!=HIGH)++mockGpsLowParks;
+}
 // Host model of D0: LOW when pressed. delay() only advances simulated time.
 static bool mockButtonLow = false;
 static unsigned mockDelayCalls = 0, mockSerialPins = 0;
@@ -166,6 +169,7 @@ struct MockUart {
   size_t writeSizes[256] = {};
   unsigned endCalls = 0, beginCalls = 0;
   void end() {
+    if(mockPinLevels[PIN_SERIAL1_TX]!=HIGH)++mockGpsLowParks;
     ++endCalls; baud = 0; mockUarte.ENABLE = 0; mockUarte.RXD.AMOUNT = 0;
     mockUarte.PSEL.RXD = 0xFFFFFFFFUL; mockUarte.PSEL.TXD = 0xFFFFFFFFUL;
   }

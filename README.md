@@ -2,6 +2,13 @@
 
 Arduino / PlatformIO IMU test for the original Seeed Studio XIAO nRF52840 Sense.
 
+## Reusable USB idle power
+
+Reusable USB/BLE builds keep a suspended GPS asleep when USB wakes the system.
+USB boot defers GPS UART initialization; cached status and downloads do not wake
+it. Recording and explicit GPS UART diagnostics still wake it deliberately.
+See [behaviour, hardware limitations and acceptance tests](docs/usb-idle-gps.md).
+
 ## Current build: automatic RAM-only GPS 10Hz startup
 
 After checksum-valid GPS communication and idle flash/recording diagnostics,
