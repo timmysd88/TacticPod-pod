@@ -39,7 +39,7 @@ class Controller {
   bool ready() const {return state==State::Ready;}
   const char* error() const {return reason;}
   void asleep(){state=State::Asleep;reason="standby requested; current unmeasured";}
-  void defer(){state=State::Deferred;reason="USB boot deferred; receiver power unmeasured";}
+  void defer(const char* why="USB boot deferred; receiver power unmeasured"){state=State::Deferred;reason=why;}
   void uartDiagnostic(){state=State::Awake;reason="isolated UART diagnostic; receiver power unmeasured";}
   void beginWake(uint32_t now){state=State::Edge;started=at=now;attempt=0;changed=false;reason="waking";}
   // Frames must already have passed the shared bounded UBX checksum parser.

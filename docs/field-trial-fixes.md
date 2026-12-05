@@ -59,9 +59,11 @@ Separately, baseline blue/green pulses ran whenever awake, including idle.
   operator-started GPS UART diagnostics (`GPS 10HZ TEST`, `GPS RESTORE`,
   `GPS CONFIG`, `GPS SCAN`), including a queued explicit UART-diagnostic wake.
   [USB idle GPS policy](usb-idle-gps.md) now separates system wake from GPS:
-  VBUS/open CDC does not resume a suspended receiver, and USB boot defers UART.
+  VBUS/open CDC does not resume a suspended receiver. Cold boot/reset passively
+  identifies and suspends an awake supported GPS; silent receivers stay unmeasured
+  with TX HIGH and no active fallback.
   Recording and explicit UART diagnostics still wake it deliberately.
-  Automatic wake, boot/wake audit and RAM-only
+  Passive boot identification/suspension, deliberate wake/audit and RAM-only
   reconfiguration use UART1 only, write nothing to flash, and stay silent while
   the binary stream is active, so they no longer refuse downloads; they finish
   during or after the export. `TCB START` still waits for its own fresh verified

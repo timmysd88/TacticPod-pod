@@ -44,7 +44,7 @@ bool warmBleCache(){
 
 extern "C" unsigned usbDeferredBleCase(){
   BatteryRuntime::injectUsb(true);reusableReceiver.sleeping=true;
-  Serial.connected=true;setup();waitIdle();runMs(2000);
+  Serial.connected=true;setup();waitIdle();runMs(5000);
   if(!suspended || Serial1.beginCalls || Serial1.writeCalls || !warmBleCache())return 1;
   mockButtonLow=true;runMs(120);mockButtonLow=false;runMs(150);
   mockButtonLow=true;runMs(120);mockButtonLow=false;runMs(100);

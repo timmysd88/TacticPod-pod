@@ -16,6 +16,7 @@
 #include "tcb3_session.h"
 #if TACTICPOD_REUSABLE
 #include "gps_power.h"
+#include "gps_boot.h"
 #include "battery_runtime.h"
 #endif
 
@@ -36,7 +37,7 @@ bool printing = false, receivedByte = false, receivedValid = false;
 bool startupPending = false, startupNoCommunication = false;
 #if TACTICPOD_REUSABLE
 bool profileRequested=false, profileRunning=false, profileFailed=false;
-bool bootWakeAttempted=false;
+bool resumeAfterBoot=false;
 const char* pendingDiagnostic=nullptr;
 struct PowerIo {
   bool txReady(){return GpsUartTx::ready();}
@@ -71,6 +72,9 @@ uint8_t rawBytes[kRawCapacity];
 uint32_t rawStartedAt = 0, rawTotal = 0, rawValidSentences = 0;
 size_t rawStored = 0, rawCursor = 0, rawPendingAdvance = 0;
 TinyGPSPlus rawValidator;  // Fresh state prevents pre-capture fragments counting.
+#if TACTICPOD_REUSABLE
+GpsBoot::Controller boot;
+#endif
 // Not a UBX packet or NMEA command. Disconnect GPS UART wires and bridge D6-D7
 // before explicitly running this temporary hardware diagnostic.
 const uint8_t kLoopPattern[] = {
@@ -189,6 +193,9 @@ void buildStatus() {
   text("\n");
 #if TACTICPOD_REUSABLE
   text("GPS power: ");text(GpsPower::controller().error());text("\n");
+  text("GPS boot: ");text(boot.status());text(" | rx_bytes=");number(boot.rxBytes);
+  text(" | MON-VER_polls=");number(boot.polls);text(" | PMREQ_requests=");number(boot.sleeps);
+  text("\n");
 #endif
   text("GPS configuration: "); text(GpsProfile::status()); text("\n");
   text("GPS last applied profile (historical): "); text(GpsProfile::lastApplied());text("\n");
@@ -198,7 +205,8 @@ void buildStatus() {
   if (*GpsProfile::error()) { text("GPS profile detail: "); text(GpsProfile::error()); text("\n"); }
 #if TACTICPOD_REUSABLE
   if (suspended) {
-    text("GPS UART suspended; cached status only, receiver power unmeasured.\n");
+    if(boot.active())text("GPS boot owns UART; cached status only, receiver power unmeasured.\n");
+    else text("GPS UART suspended; cached status only, receiver power unmeasured.\n");
   } else
 #endif
   if (!receivedByte) {
@@ -334,6 +342,11 @@ void reportLoopback() {
 }
 
 namespace GpsReceiver {
+#if TACTICPOD_REUSABLE
+void bootOnFrame(uint8_t cls,uint8_t id,const uint8_t* payload,size_t length) {
+  boot.onFrame(cls,id,payload,length,millis());
+}
+#endif
 DiagnosticStatus diagnosticStatus() {
   return {!suspended && receivedValid && uint32_t(millis() - lastValidAt) <= kFreshMs,
           receivedByte, byteCount, gps.passedChecksum(), gps.failedChecksum()};
@@ -342,7 +355,7 @@ bool hasFreshFix() { return !suspended && liveFix(); }
 bool busy() {
   return startupPending ||
 #if TACTICPOD_REUSABLE
-         GpsPower::controller().active() ||
+         boot.active() || boot.faulted() || resumeAfterBoot || GpsPower::controller().active() ||
 #endif
 #if TACTICPOD_REUSABLE
          profileRequested || profileRunning || pendingDiagnostic ||
@@ -352,6 +365,9 @@ bool busy() {
          loopPhase != LoopPhase::Idle;
 }
 bool suspend() {
+#if TACTICPOD_REUSABLE
+  if(boot.active() || boot.faulted())return false;
+#endif
   if (suspended) return true;
 #if TACTICPOD_REUSABLE
   // Admission is checked here too, so callers cannot power down an owner.
@@ -386,6 +402,10 @@ bool suspend() {
 }
 void resume() {
   if (!suspended) return;
+#if TACTICPOD_REUSABLE
+  if(boot.faulted()){profileFailed=true;return;}
+  if(boot.active()){boot.cancel(millis());resumeAfterBoot=true;return;}
+#endif
   Serial1.begin(GpsUartConfig::kNormalBaud);
   GpsUartTx::resetIdle();GpsConfig::resetParser();
   suspended = false;
@@ -409,19 +429,36 @@ void begin() {
   startedAt = lastReportAt = millis();
   printing = false;
 #if TACTICPOD_REUSABLE
-  if(BatteryRuntime::usbPresent()){
-    // An MCU reset can leave GPS asleep. Do not probe unknown receiver power
-    // state or send an unqualified PMREQ during USB-only startup.
-    digitalWrite(PIN_SERIAL1_TX,HIGH);pinMode(PIN_SERIAL1_TX,OUTPUT);
-    suspended=true;startupPending=false;
-    GpsPower::controller().defer();
-    return;
-  }
+  suspended=true;startupPending=startupNoCommunication=false;
+  profileRequested=profileRunning=profileFailed=resumeAfterBoot=false;pendingDiagnostic=nullptr;
+  // RAW's static RAM is borrowed only until boot DMA is acknowledged stopped.
+  boot.begin(rawBytes,rawValidator,millis());
+  GpsPower::controller().defer(boot.status());
+  return;
 #endif
   Serial1.begin(GpsUartConfig::kNormalBaud);  // Verified pins; 38400 8N1, no PPS.
   startupPending = true; startupNoCommunication = false;
 }
 void update() {
+#if TACTICPOD_REUSABLE
+  if(boot.active()){
+    boot.update(millis());
+    if(boot.active() || boot.faulted())GpsPower::controller().defer(boot.status());
+  }
+  if(boot.faulted()){
+    profileFailed=true;
+    if(pendingDiagnostic && Serial && !Recorder::exporting()){
+      Serial.println("GPS diagnostic refused: boot UART shutdown failed; reset required.");
+      pendingDiagnostic=nullptr;
+    }
+    resumeAfterBoot=false;
+  }else if(!boot.active()){
+    if(resumeAfterBoot){resumeAfterBoot=false;resume();}
+    else if(pendingDiagnostic && !strcmp(pendingDiagnostic,"UART LOOPBACK TEST")){
+      const char* command=pendingDiagnostic;pendingDiagnostic=nullptr;handleCommand(command);
+    }
+  }
+#endif
   if (suspended) {
 #if TACTICPOD_REUSABLE
     if(Serial && !Recorder::exporting()){
@@ -439,14 +476,6 @@ void update() {
       Serial.print("GPS diagnostic refused: wake/profile preparation failed: ");
       Serial.println(power.failed()?power.error():GpsProfile::status());
     }
-  }
-  // An MCU-only reset may leave GPS in standby. Recover once if ordinary boot
-  // reception never appears; never reset the receiver or alter persistent layers.
-  if(startupPending && !receivedValid && !bootWakeAttempted &&
-     !GpsConfig::active() && !GpsProfile::active() && !GpsUartScan::active() && !GpsUartScan::faulted() &&
-     rawPhase==RawPhase::Idle && loopPhase==LoopPhase::Idle && !GpsRate::active() &&
-     uint32_t(millis()-startedAt)>=1500){
-    bootWakeAttempted=true;startupPending=false;power.beginWake(millis());
   }
   if(power.active()){
     pollUart();power.update(powerIo,millis());
@@ -533,7 +562,9 @@ bool prepareRecording() {
   if(pendingDiagnostic || GpsConfig::active() || GpsRate::active() || GpsUartScan::active() ||
      GpsUartScan::faulted() || rawPhase!=RawPhase::Idle || loopPhase!=LoopPhase::Idle ||
      (GpsProfile::active() && !GpsProfile::automaticStartup()))return false;
+  if(boot.faulted())return false;
   if(suspended)resume();
+  if(resumeAfterBoot)return true;
   // Retry only after all existing diagnostic owners have been excluded.
   if(GpsPower::controller().failed())GpsPower::controller().beginWake(millis());
   profileFailed=false;
@@ -566,10 +597,20 @@ bool handleCommand(const char* line) {
   if(suspended){
     const char* commands[]={"GPS RAW","GPS RATE","GPS SCAN","GPS CONFIG","GPS 10HZ TEST","GPS RESTORE","UART LOOPBACK TEST"};
     for(const char* command:commands)if(!strcmp(line,command)){
-      if(busy() || Recorder::exclusive() || Tcb3Session::exclusive() ||
+      if(boot.faulted()){
+        Serial.println("GPS diagnostic refused: boot UART shutdown failed; reset required.");return true;
+      }
+      if((!boot.active() && busy()) || resumeAfterBoot || pendingDiagnostic ||
+         Recorder::exclusive() || Tcb3Session::exclusive() ||
          CompactRecorder::capturing() || RamObservations::capturing() || RamObservations::fastImu() ||
          !FlashWriteTest::diagnosticsAllowed()){
         Serial.println("GPS diagnostic refused: recording/flash/UART busy.");return true;
+      }
+      if(boot.active()){
+        pendingDiagnostic=command;
+        if(!strcmp(command,"UART LOOPBACK TEST"))boot.cancel(millis());
+        else resume();
+        Serial.println("GPS diagnostic queued: preempting boot suspension first.");return true;
       }
       if(!strcmp(command,"UART LOOPBACK TEST")){
         // The existing test requires disconnected GPS wires, so do not wait

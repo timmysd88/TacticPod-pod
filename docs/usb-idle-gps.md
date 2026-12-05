@@ -2,7 +2,8 @@
 
 Base: merged main `5589217` (firmware PRs #27 and #28). Applies only to
 `tacticpod_reusable_usb` and `tacticpod_reusable_ble`; engineering/test profiles
-retain their existing GPS startup behaviour. No pod has been flashed.
+retain their existing GPS startup behaviour. No pod has been flashed by this
+workflow; the user flashed the initial PR #29 revision for physical testing.
 
 ## Root cause and trace
 
@@ -34,7 +35,7 @@ Other paths inspected:
 | Download admission/completion | TCB READ uses flash and existing export-conflict guards; neither starts GPS. |
 | Deliberate recording | Button/system wake and `prepareRecording()` must explicitly resume GPS before fresh verification. |
 | Periodic tasks | PR #27 already excludes periodic RAM audits on VBUS/open CDC. Suspended GPS service must not enter startup/recovery/audits. |
-| Bluetooth | Entry deliberately suspends GPS; LIST/GET do not wake it. BLE exit resets the MCU, so the off-USB boot-recovery route also applies there. That existing behaviour is retained. |
+| Bluetooth | Entry deliberately suspends GPS; LIST/GET do not wake it. BLE exit still resets the MCU; the new passive boot procedure preserves an already sleeping receiver on that reset. |
 | USB-induced hardware reset/power change | Cannot be established from code/emulation. Must measure MCU reset, receiver supply and GPS RX on real hardware. |
 
 Thus a firmware-generated UART wake is proven in the model; it is not proof
@@ -73,22 +74,79 @@ loopback initializes only the UART and sends only its original test pattern,
 not a GPS wake burst or configuration. GPS factory freshness is false while
 suspended; cached bytes are not presented as current reception.
 
-### USB cold boot: user-approved fail-closed policy
+### Cold boot/reset: automatic passive identification and suspension
 
-With VBUS already present, leave Serial1 uninitialized and park TX HIGH. Do not
-send identification, configuration, PMREQ or a wake pulse. Mark the receiver
-state as **deferred / unmeasured**, not as confirmed sleep. Disconnecting USB
-does not initiate GPS. A deliberate recording/GPS UART diagnostic may wake it.
+The initial PR #29 revision deferred USB boot entirely. Physical feedback from
+the user: after flashing/unplugging, GPS remained active; recording start/stop
+successfully suspended it; subsequent USB insertion did not wake it; Lab
+connection and downloading worked. These are reported observations, not current
+measurements by this workflow. Deferring host UART cannot suspend a receiver
+that starts autonomously when its own supply is restored.
 
-This preserves a receiver left asleep by an MCU reset. A genuinely power-cycled
-MAX-M10S/breakout may autonomously boot into navigation; firmware cannot guarantee
-physical sleep in that case without identifying/communicating with it or
-qualified power-control hardware. The user chose deferral rather than a new
-identify-and-shutdown procedure. No blind PMREQ is sent to unknown firmware.
+Reusable battery **and** USB boot now run one cooperative state machine:
+
+1. Before `Serial1.begin()`, preload TX HIGH and park it as GPIO. UARTE0 owns
+   **RX only**, with TX disconnected. Observe at 38400, 9600, then 38400, with
+   1400 ms windows. Changing MCU receive baud does not transmit to GPS.
+2. Reuse RAW's static buffer and fresh TinyGPSPlus validator; checksum-valid
+   RMC/GGA output establishes recent awake communication without requiring a fix.
+   Empty/unknown sentence types cannot authorize transmission.
+   UBX bytes use the existing bounded checksum parser. Idle-gap STOPRX/RXTO,
+   DMA draining and FLUSHRX collect partial buffers without per-byte polling
+   or a second full parser. Parser work is capped at 64 bytes per loop.
+3. Only after fresh awake evidence, connect UART TX at its idle HIGH level and
+   issue **one** empty MON-VER poll at the detected baud. Require the existing
+   supported SPG 5.10 identity predicate **and** protocol 34.10. This identifies
+   the compatible firmware/protocol family, not the physical module label.
+4. Only that checksum-valid identity authorizes the **existing exact PMREQ**
+   packet, shared with post-recording suspension: indefinite software standby,
+   backup|force flags and UART RX wake source. No baud VALSET, satellite-fix
+   wait, recording-profile configuration, persistent write or receiver reset.
+5. Verify fresh ENDTX and exact DMA AMOUNT; then cooperatively acknowledge
+   RXTO, flush/drain the FIFO, and acknowledge TXSTOPPED before disabling UARTE
+   and releasing its pins. TX's GPIO latch remains HIGH throughout handover.
+   `Serial1` was never begun, so automatic boot never calls `Serial1.end()`.
+6. Stop boot work permanently. Successfully transmitted PMREQ means **standby
+   requested; current unmeasured**, not an assumed ACK or measured sleep.
+
+MON-VER response timeout is 650 ms; each TX has a 50 ms completion bound.
+RX start/stop/flush handshakes have 100 ms guards. At 4800 ms elapsed, stop
+further identification/transmission and begin cleanup; cleanup has a 200 ms
+deadline. These are cooperative deadlines: service must continue, and existing
+blocking setup/framework operations or a stalled main loop can exceed wall-clock
+targets. The aim is suspension within five seconds when receiver output,
+identity and hardware handshakes permit it, not a manufacturer timing guarantee.
+
+Silence, missing/unresponsive GPS, invalid output, unsupported identity/protocol,
+unexpected baud or startup outside the observation windows remain explicitly
+**unknown**. There is no active fallback, continuous retry or periodic wake.
+The user selected this policy after the trade-off was explained: an active
+MON-VER probe without prior RX evidence could wake an already sleeping receiver
+on every MCU reset. Passive RX cannot distinguish that sleep from silence.
+
+Recording preparation and explicit UART diagnostics cancel boot work and queue
+their intentional wake until DMA ownership is safely released. A pending start
+still cannot allocate/write before the unchanged fresh 10 Hz profile and
+recording admission checks pass. Already transmitted bytes cannot be retracted.
+Unacknowledged shutdown quarantines the DMA buffer/UART and reports **reset
+required**, instead of disabling active DMA or handing it to another owner.
+Recording/diagnostics refuse safely; USB discovery, status and READ remain
+available. Boot is UART-only and is not a READ export conflict.
+
+Cached `GPS STATUS` includes boot outcome, received-byte count, MON-VER polls and
+PMREQ requests without additional GPS UART traffic. Existing GPS-busy interlocks
+apply while the boot owner drains (including standby/BLE entry); BLE gestures,
+runtime, transport, LIST/GET and reset lifecycle are unchanged.
+
+Primary register/protocol evidence: [nRF52840 UARTE product specification](https://infocenter.nordicsemi.com/topic/ps_nrf52840/uarte.html)
+(RXTO/ENDRX ordering, FIFO flushing and pin selection), installed BSP
+`cores/nRF5/Uart.cpp`, and [MAX-M10S integration manual](https://content.u-blox.com/sites/default/files/MAX-M10S_IntegrationManual_UBX-20053088.pdf)
+section 3.6.3.2. Existing PMREQ evidence remains in
+[idle-power-phase1.md](idle-power-phase1.md).
 
 ## Hardware acceptance (requires approval to flash)
 
-Use the same pod, app build (including app PR #58), cable, stored recordings and
+Use the same pod, Lab/app build, cable, stored recordings and
 host as the merged-main baseline. Do not erase/reset production recordings.
 Include both qualified XTX and Winbond flash where hardware is available.
 
@@ -102,9 +160,13 @@ Include both qualified XTX and Winbond flash where hardware is available.
    current increase attributable to receiver wake. Repeat cable/CDC cycles.
 3. Connect during awake idle. After existing work drains, observe the single
    supported PMREQ and stable GPS sleep. Verify charging continues.
-4. Reset only the MCU while GPS is asleep and USB is connected: no UART1 startup
-   or wake burst. Also test complete power removal/reapplication with USB; record
-   autonomous GPS power-on separately as the documented hardware limitation.
+4. Reset only the MCU while GPS is asleep, on battery and USB: MCU receive-only
+   observation is allowed, but GPS RX must remain HIGH with no transmitted
+   bytes/wake burst. Require zero boot MON-VER/PMREQ counters and unknown power
+   status, with unchanged measured sleep current. Repeat resets and cable cycles.
+   Completely power-cycle on battery and on USB: record autonomous GPS output,
+   one supported MON-VER exchange followed by PMREQ, and measured stable sleep.
+   Aim for <=5 s from boot; record first-service/receiver-start times if exceeded.
 5. Exercise DEVICE INFO, menu, BAT STATUS, TCB/RECORD STATUS, GPS STATUS/ON/OFF,
    FACTORY DIAG, DIAG ID and repeated/interrupted/replugged downloads. GPS must
    remain suspended; CRC-validate the decoded exports and compare historical
@@ -125,26 +187,61 @@ Include both qualified XTX and Winbond flash where hardware is available.
 10. Verify BLE double-tap/connect/LIST/GET/cancel/disconnect and subsequent button
     recording, battery low-voltage protections, reset-to-bootloader and DFU.
 
-Existing limitation: installed `Serial1.end()` waits without a timeout for RXTO
-and TXSTOPPED. PMREQ transmission uses the existing 20 ms completion guard, but
-driver shutdown itself is not bounded. No BSP/driver hack or limit relaxation is
-introduced. Qualify real shutdown and the TX parking transition electrically.
+Additional boot acceptance: delay autonomous startup, disconnect GPS, suppress
+output, try unsupported identity/protocol, request recording/GPS CONFIG during
+observation, download while identification/suspension runs, and unplug USB
+during it. Verify the cached unknown/error outcomes, no later retries, safe
+preemption, unchanged READ admission/integrity, and successful subsequent
+recording/stop. Probe receiver current and TX parking; do not infer sleep from
+LEDs, silence or PMREQ counters. A receiver starting late/outside its baud window
+can remain awake and unknown under the selected passive-only policy.
+
+Remaining driver limitation: deliberate recording/diagnostic baud changes and
+post-recording suspension still use installed `Serial1.end()`, which waits
+without a timeout for RXTO/TXSTOPPED. Automatic boot avoids it with the bounded
+register-owned state machine; this does **not** make every firmware UART path
+bounded. No BSP patch or timeout/limit relaxation is introduced.
 
 ## Validation results
 
 Merged-main baseline: **48/48 suites passed**, and all six environments built.
-Final feature validation: **48/48 suites passed**, and all six environments
-built. The GPS power suite passes **67 cases**, including **32 new USB cases**
+Initial PR #29 validation: **48/48 suites passed**, and all six environments
+built. Its GPS power suite passed **67 cases**, including **32 new USB cases**
 across XTX and Winbond; one new deferred-USB/BLE integration case also passes.
+
+Automatic-boot follow-up: **48/48 existing suites passed**, including **123 GPS
+cases** (the previous 67 plus 56 boot cases on XTX/Winbond), and **all six final
+firmware builds passed**. Final linked GATT, ELF and startup invariants were also
+rechecked after boot-only review fixes.
+
+Boot tests cover battery/USB awake cold boot, sleeping MCU reset, autonomous
+factory/late startup, missing/silent/noisy/unresponsive/unsupported receivers,
+unexpected baud, recording/diagnostic/isolated-loopback preemption, downloads and
+cached commands during boot, unplug/replug, repeated resets/wrap, later verified
+recording and post-recording sleep. RX start/stop/flush and TX/stop faults have
+explicit outcomes; shutdown faults preserve USB READ and prevent unsafe UART
+handover. Empty checksum-valid sentences cannot authorize GPS transmission.
+
+Model boot completion: normal awake receiver **512 ms**, delayed factory
+startup **1810 ms**, late normal-baud startup **3210 ms**, silent/sleeping
+receiver **4200 ms with zero TX**. Every boot case checks the <=5000 ms bound.
+These are emulator scenarios, not measured receiver readiness/current guarantees.
 
 Validation commands (host emulation/build only, no device ports or upload):
 
 ```powershell
 $env:PYTHONPATH = Join-Path $PWD '.pio-core\test-python'
-python tests\reusable\run_all_tests.py
+$env:PLATFORMIO_BUILD_DIR = Join-Path $PWD '.pio\boot-build'
+$env:PYTHON_JIT = '0'
 pio run -e seeed_xiao_nrf52840_sense -e tcb3_first_write -e tcb3_append_30s -e tcb3_movement_120s -e tacticpod_reusable_usb -e tacticpod_reusable_ble
+python tests\reusable\run_all_tests.py
 git --no-pager diff --check
 ```
+
+An initial Python 3.15 host-interpreter abort required an isolated retry; the
+final validation used `PYTHON_JIT=0`. The full runner's other 46 suites and final
+GPS/throughput reruns together produce the 48-success results file. No dependency,
+firmware limit or existing safety interlock was changed to work around this.
 
 Baseline logs are preserved in the session workspace; final runner evidence is
 in ignored `.pio/reusable-regression-logs/`. No limits, tests or interlocks were
@@ -153,7 +250,7 @@ relaxed to make these results pass.
 The focused tests already verify:
 
 - Idle awake USB connection, standby connection, MCU-only USB reset, truly
-  cold/unknown receiver deferral, repeated cable cycles and cached commands.
+  cold/unknown receiver handling, repeated cable cycles and cached commands.
 - No UART begin/end/writes or wake bursts during suspended commands/downloads;
   no LOW GPIO latch at TX release/parking.
 - USB insertion during active recording and preparation: no GPS suspend,
@@ -188,6 +285,16 @@ No transport, SPI clock, discovery algorithm or framing/CRC change is made.
 These are emulator timings with the existing wire-cost model, not measured USB
 enumeration latency or real throughput. Physical parity is still required.
 
+The automatic-boot download case admits READ immediately while factory-baud
+identification/suspension runs. It exports the same **255424 bytes**, FNV and
+SHA-256 above, with full frame/page/session CRC and flash-byte checks. Duration is
+**3230 ms on XTX / 3232 ms on Winbond**, gated exactly for that cold fixture.
+Additional instrumentation of the preserved merged-main harness measured
+**3232 ms on both parts** for a fresh standby-to-USB export. This small cold-path
+pacing distinction is recorded rather than incorrectly assuming the 3230 ms
+awake-idle result applies to every admission state. No USB framing, admission,
+SPI clock, discovery or download transport code changes in this follow-up.
+
 | Environment | RAM baseline -> feature (bytes) | Flash baseline -> feature (bytes) |
 | --- | ---: | ---: |
 | seeed_xiao_nrf52840_sense | 118832 -> 118832 | 181672 -> 181720 |
@@ -202,15 +309,31 @@ builds pass. Default RAM remains below the unchanged 119000-byte gate; PR #28's
 packed GPS diagnostic records are untouched. Build identity still reports a
 dirty tree because the preserved local manufacturing CSV is untracked.
 
+Follow-up build sizes compared with initial PR #29 (`944d217`):
+
+| Environment | RAM before -> after (bytes) | Flash before -> after (bytes) |
+| --- | ---: | ---: |
+| seeed_xiao_nrf52840_sense | 118832 -> 118832 | 181720 -> 181720 |
+| tcb3_first_write | 121444 -> 121444 | 212992 -> 212992 |
+| tcb3_append_30s | 121444 -> 121444 | 214880 -> 214880 |
+| tcb3_movement_120s | 121444 -> 121444 | 214912 -> 214912 |
+| tacticpod_reusable_usb | 123316 -> 123420 | 245200 -> 249784 |
+| tacticpod_reusable_ble | 147912 -> 148016 | 362116 -> 366700 |
+
+The boot controller adds 104 bytes in reusable builds; RX DMA reuses existing
+RAW RAM. Engineering/test builds and the default RAM budget are unchanged.
+
 ### Changed files/functions
 
 | File | Changes |
 | --- | --- |
 | `src/main.cpp` | `leaveStandby(now, wakeGps)` separates peripheral wake; `updateFieldControls()` resumes GPS only for deliberate button start and safely suspends idle GPS on VBUS after owners drain. |
-| `src/gps_receiver.cpp` | `begin()` defers USB boot; `suspend()` preloads TX HIGH and accepts successful verified UART recovery as supported identity; `prepareRecording()` resumes suspended GPS; `update()` serves cached output/queued diagnostics; `handleCommand()`, `busy()` and `exportConflict()` retain diagnostic ownership; `buildStatus()`/`diagnosticStatus()` distinguish suspended cached data. |
+| `src/gps_receiver.cpp` | `begin()` starts passive boot work; `update()` services it before suspended cached output; `resume()`/`prepareRecording()`/`handleCommand()` preempt it safely; `busy()` retains boot ownership; `buildStatus()` reports cached boot evidence. Existing normal suspension and fresh recording preparation are preserved. |
+| `src/gps_boot.h`, `src/gps_config.cpp` | Boot-only RX/identity/PMREQ/shutdown state machine; dispatch checksum-valid MON-VER through the shared UBX parser. |
 | `src/gps_receiver.h`, `src/gps_power.h` | Document wake semantics and add explicitly unmeasured deferred/isolated-UART states. |
-| `src/serial_console.cpp` | `printMenu()` explains reusable USB deferral and observer versus UART-diagnostic commands. |
-| `tests/flash_write/Arduino.h` | Observe TX latch at UART release/output enable, without generating UART traffic. |
+| `src/serial_console.cpp` | `printMenu()` explains passive boot, unknown silence and deliberate UART wake. |
+| `tests/flash_write/Arduino.h` | Model raw RX/TX DMA, stop/flush events and faults; observe TX latch without measurement traffic. |
+| `tests/reusable/integration.cpp`, `field_integration.cpp` | Independent passive receiver/identity/sleep model; awake-profile fixtures now request deliberate preparation rather than assume boot configuration. |
 | `tests/reusable/idle_power_integration.cpp`, `idle_power_tests.py` | Update former automatic-wake expectations, preserve PR #27 admission/conflict tests, and add USB/recording/diagnostic/parking cases on both flash models. |
 | `tests/reusable/ble_field_integration.cpp`, `ble_phase1_tests.py` | Add deferred USB boot -> BLE LIST/GET/exit regression with byte/CRC validation. |
 | `README.md`, `docs/idle-power-phase1.md`, `docs/field-trial-fixes.md`, this report | Explain the current policy, limitations and acceptance procedure. |
@@ -219,5 +342,6 @@ Battery/charger pins, flash support/power helpers, recording/storage formats,
 Bluetooth runtime/transport, button state machine, USB stack, bootloader/DFU,
 PlatformIO environments and linker configuration are unchanged.
 
-All physical acceptance remains outstanding; no current, battery-life or real
+Automatic-boot physical acceptance remains outstanding. The reported initial
+PR #29 USB/recording results are retained above; no current, battery-life or real
 USB throughput improvement is claimed from emulator results.

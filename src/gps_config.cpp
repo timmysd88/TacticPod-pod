@@ -8,6 +8,7 @@
 #include "gps_profile.h"
 #if TACTICPOD_REUSABLE
 #include "gps_power.h"
+#include "gps_receiver.h"
 #endif
 
 namespace {
@@ -274,6 +275,7 @@ bool consume(uint8_t value) {
     if (receivedA == ckA && value == ckB) {
       if (length <= sizeof(payload)) {
 #if TACTICPOD_REUSABLE
+        GpsReceiver::bootOnFrame(cls,id,payload,length);
         GpsPower::controller().onFrame(cls,id,payload,length,millis());
 #endif
         GpsProfile::onFrame(cls, id, payload, length); frame();

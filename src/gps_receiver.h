@@ -1,4 +1,6 @@
 #pragma once
+#include <stddef.h>
+#include <stdint.h>
 
 namespace GpsReceiver {
 struct DiagnosticStatus {
@@ -9,7 +11,7 @@ struct DiagnosticStatus {
   unsigned long checksumFail;
 };
 DiagnosticStatus diagnosticStatus();
-void begin();    // Reusable USB boot defers UART; receiver power is not inferred.
+void begin();    // Reusable boot passively identifies an awake receiver before standby.
 void update();
 bool handleCommand(const char* line);
 bool hasFreshFix();
@@ -30,4 +32,7 @@ bool exportConflict();
 bool prepareRecording();
 bool recordingReady();
 bool preparationFailed();
+#if TACTICPOD_REUSABLE
+void bootOnFrame(uint8_t cls,uint8_t id,const uint8_t* payload,size_t length);
+#endif
 }
