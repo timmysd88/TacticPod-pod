@@ -3,6 +3,9 @@
 #include <Arduino.h>
 #include <string.h>
 #include "monotonic_clock.h"
+#ifndef TACTICPOD_BATTERY_SIM
+#include "../variants/tacticpod/Seeed_XIAO_nRF52840/charging_current.h"
+#endif
 namespace {
 namespace BatteryDetail {
 Battery::Monitor policy;
@@ -77,7 +80,7 @@ void begin(){
 #ifndef TACTICPOD_BATTERY_SIM
   // Assert sink before changing direction, leave enabled even during charging.
   digitalWrite(VBAT_ENABLE,LOW);pinMode(VBAT_ENABLE,OUTPUT);
-  pinMode(PIN_CHARGING_CURRENT,INPUT); // No pulls: nominal low charge-current mode.
+  TacticPodCharging::configure();
 #endif
 }
 #ifdef TACTICPOD_BATTERY_SIM

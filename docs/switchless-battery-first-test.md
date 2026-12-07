@@ -35,8 +35,10 @@ until the connection stage is explicitly approved. See
 - No USB connection automatically starts a second session, resumes a torn session
   or erases. A real reset loses RAM configuration and in-flight samples. Recovery
   preserves valid committed pages and appends later; it cannot recreate lost data.
-- P0.13 remains INPUT/no pulls for proposed nominal 50mA. Physical charging and
-  the exact cell specification have not been independently qualified.
+- Production reusable USB/BLE firmware selects nominal 100mA on P0.13; the
+  `tacticpod_reusable_ble_50ma` fallback selects nominal 50mA. These are charger
+  selections, not measured current. Physical charging and the exact cell
+  specification have not been independently qualified.
 - Low-battery software needs valid, fresh, calibrated, explicitly armed readings.
   `source=ADC_UNVALIDATED` remains the source label even after one-point calibration.
   Policy `trusted=1` means eligible for decisions, not certified voltage accuracy.

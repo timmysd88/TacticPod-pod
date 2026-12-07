@@ -47,7 +47,7 @@ assert uuids == [f'b973000{i:x}-7d2a-4f91-a380-8b52c029dc61' for i in range(1, 1
 bases = {bytes.fromhex(u.replace('-', ''))[:2] + bytes.fromhex(u.replace('-', ''))[4:] for u in uuids}
 assert len(bases) == 1  # Only the SoftDevice's 16-bit UUID field changes.
 
-for profile in ('tacticpod_reusable_ble',):
+for profile in ('tacticpod_reusable_ble', 'tacticpod_reusable_ble_50ma'):
     with (build / profile / 'firmware.elf').open('rb') as stream:
         elf = ELFFile(stream)
         symbols = {s.name: s['st_value'] for s in elf.get_section_by_name('.symtab').iter_symbols()}

@@ -49,10 +49,14 @@ unplug/replug USB and press RESET: still no recording.
    the power source in `BAT STATUS`.
 4. Repeat after any reset: calibration is lost by design.
 
-Charging limits: P0.13 left as input gives nominal 50 mA per Seeed (≈0.17 C for
-300 mAh). Do not leave charging unattended on the first runs; check cell and board
-temperature by touch at intervals; never charge a cell that reads below its
-protection voltage or looks damaged.
+The production reusable USB/BLE firmware drives P0.13 LOW for a nominal 100 mA
+selection per Seeed (≈0.33 C for 300 mAh). The explicit BLE fallback
+`tacticpod_reusable_ble_50ma` leaves P0.13 input/no-pull for nominal 50 mA
+(≈0.17 C). These are charger selections, not measured battery current. Do not
+leave charging unattended; use instrumentation to monitor cell and board
+temperature, and never charge a cell that reads below its protection voltage or
+looks damaged. Physical use remains gated on exact battery and hardware
+qualification.
 
 ## 4. Button-controlled recording (USB disconnected, battery only)
 

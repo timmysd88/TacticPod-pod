@@ -50,6 +50,11 @@ extern "C" unsigned identityConsole(unsigned mode){
     VERIFY(!factoryOutputActive && strstr(Serial.output,"FACTORY JEDEC PASS raw=0B4018"));
     VERIFY(strstr(Serial.output,"FACTORY BATTERY") && strstr(Serial.output,"protection=NOT_ARMED"));
     VERIFY(strstr(Serial.output,"FACTORY RECORDER FAIL stage=Fault"));
+#if defined(TACTICPOD_CHARGE_50MA) && TACTICPOD_CHARGE_50MA
+    VERIFY(strstr(Serial.output,"charge_current_nominal_mA=50"));
+#else
+    VERIFY(strstr(Serial.output,"charge_current_nominal_mA=100"));
+#endif
     VERIFY(strstr(Serial.output,"END_FACTORY_DIAG"));
   }
   VERIFY(SPI.programs==writes && SPI.erases==erases && SPI.enables==enables);

@@ -19,12 +19,23 @@ cfg=configparser.ConfigParser();cfg.read(ROOT/'platformio.ini')
 assert cfg['env:tacticpod_reusable_usb']['board_build.variants_dir']=='variants/tacticpod'
 for section in cfg.sections():
     if section!='env:tacticpod_reusable_usb':assert 'board_build.variants_dir' not in cfg[section]
-elf=compile('tests/reusable/startup.cpp','battery-startup-tests',('tests/reusable/startup_hw',))
-for i,name in enumerate(('USB-only startup','battery-present startup (model)',
-    'USB charging startup (model)','inherited HIGH remains a pre-variant hazard',
-    'old variant negative control','ten simulated resets')):
-    code=Native(elf).call('startupCase',i);assert code==0,(name,code)
-    print('PASS:',name,flush=True)
+assert 'env:tacticpod_reusable_ble_experimental_100ma' not in cfg
+fallback='env:tacticpod_reusable_ble_50ma'
+flag='TACTICPOD_CHARGE_50MA'
+assert cfg[fallback]['extends']=='env:tacticpod_reusable_ble'
+assert '-D'+flag+'=1' in cfg[fallback]['build_flags']
+for section in ('env:tacticpod_reusable_usb','env:tacticpod_reusable_ble'):
+    assert flag not in cfg[section].get('build_flags','')
+for section in ('env:tcb3_first_write','env:tcb3_append_30s','env:tcb3_movement_120s'):
+    assert flag not in cfg[section].get('build_flags','')
+for current_ma, extra in ((100,()),(50,('-D'+flag+'=1',))):
+    elf=compile('tests/reusable/startup.cpp',f'battery-startup-tests-{current_ma}',
+                ('tests/reusable/startup_hw',),extra)
+    for i,name in enumerate(('USB-only startup','battery-present startup (model)',
+        'USB charging startup (model)','inherited HIGH remains a pre-variant hazard',
+        'old variant negative control','ten simulated resets')):
+        code=Native(elf).call('startupCase',i);assert code==0,(current_ma,name,code)
+        print('PASS:', f'nominal {current_ma}mA',name,flush=True)
 # Electrical inference only: ideal divider, not a measured clamp/injection model.
 vb=4.2;vdd=3.3
 low=vb*510/1510;high=(vb*510+vdd*1000)/1510
