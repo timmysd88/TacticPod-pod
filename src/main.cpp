@@ -119,7 +119,7 @@ struct FlashIo {
   void waitUs(unsigned us) { delayMicroseconds(us); }
 };
 
-// Standby leaves D0, P0.14 (VBAT_ENABLE, LOW) and P0.13 (charge current, input) untouched.
+// Standby leaves D0, P0.14 (VBAT_ENABLE, LOW) and P0.13 (charge current) untouched.
 bool enterStandby() {
   // Refuse before sending even a flash power command to another owner.
   if(Recorder::exclusive() || Tcb3Session::exclusive() || Tcb3Session::faulted() ||

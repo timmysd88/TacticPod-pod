@@ -65,6 +65,10 @@ jobs:
         run: |
           pio run -e tacticpod_reusable_ble -v 2>&1 | Tee-Object -FilePath ble-build.log
           if ($LASTEXITCODE -ne 0) { throw "BLE firmware build failed" }
+      - name: Build experimental 100 mA BLE configuration (software testing only)
+        run: |
+          pio run -e tacticpod_reusable_ble_experimental_100ma
+          if ($LASTEXITCODE -ne 0) { throw "Experimental BLE firmware build failed" }
       - name: Regression tests
         id: tests
         continue-on-error: true

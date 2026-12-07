@@ -19,12 +19,22 @@ cfg=configparser.ConfigParser();cfg.read(ROOT/'platformio.ini')
 assert cfg['env:tacticpod_reusable_usb']['board_build.variants_dir']=='variants/tacticpod'
 for section in cfg.sections():
     if section!='env:tacticpod_reusable_usb':assert 'board_build.variants_dir' not in cfg[section]
-elf=compile('tests/reusable/startup.cpp','battery-startup-tests',('tests/reusable/startup_hw',))
-for i,name in enumerate(('USB-only startup','battery-present startup (model)',
-    'USB charging startup (model)','inherited HIGH remains a pre-variant hazard',
-    'old variant negative control','ten simulated resets')):
-    code=Native(elf).call('startupCase',i);assert code==0,(name,code)
-    print('PASS:',name,flush=True)
+experimental='env:tacticpod_reusable_ble_experimental_100ma'
+flag='TACTICPOD_EXPERIMENTAL_CHARGE_100MA'
+assert cfg[experimental]['extends']=='env:tacticpod_reusable_ble'
+assert '${env:tacticpod_reusable_ble.build_flags}' in cfg[experimental]['build_flags']
+for section in cfg.sections():
+    if section.startswith('env:'):
+        assert (flag in cfg[section].get('build_flags','')) == (section==experimental),section
+for enabled in (False,True):
+    extra=('-D'+flag+'=1',) if enabled else ()
+    elf=compile('tests/reusable/startup.cpp',f'battery-startup-tests-{int(enabled)}',
+                ('tests/reusable/startup_hw',),extra)
+    for i,name in enumerate(('USB-only startup','battery-present startup (model)',
+        'USB charging startup (model)','inherited HIGH remains a pre-variant hazard',
+        'old variant negative control','ten simulated resets')):
+        code=Native(elf).call('startupCase',i);assert code==0,(enabled,name,code)
+        print('PASS:', '100mA' if enabled else '50mA',name,flush=True)
 # Electrical inference only: ideal divider, not a measured clamp/injection model.
 vb=4.2;vdd=3.3
 low=vb*510/1510;high=(vb*510+vdd*1000)/1510

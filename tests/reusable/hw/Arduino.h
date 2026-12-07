@@ -9,8 +9,21 @@
 #define PIN_VBAT 32
 #define PIN_CHARGING_CURRENT 22
 extern uint8_t writes[33],modes[33];
-inline void digitalWrite(unsigned p,unsigned n){writes[p]=n;}
-inline void pinMode(unsigned p,unsigned n){modes[p]=n;}
+#ifdef TACTICPOD_TEST_GPIO_TRACE
+extern unsigned gpioTrace[16],gpioTraceCount;
+#endif
+inline void digitalWrite(unsigned p,unsigned n){
+#ifdef TACTICPOD_TEST_GPIO_TRACE
+  if(gpioTraceCount<16)gpioTrace[gpioTraceCount++]=0x10000|(p<<8)|n;
+#endif
+  writes[p]=n;
+}
+inline void pinMode(unsigned p,unsigned n){
+#ifdef TACTICPOD_TEST_GPIO_TRACE
+  if(gpioTraceCount<16)gpioTrace[gpioTraceCount++]=0x20000|(p<<8)|n;
+#endif
+  modes[p]=n;
+}
 struct Adc {
   uint32_t ENABLE=0,INTENSET=0,RESOLUTION=0,OVERSAMPLE=0,SAMPLERATE=0;
   struct Channel {uint32_t PSELP=0,PSELN=0,CONFIG=0;} CH[8];

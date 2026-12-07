@@ -1,10 +1,30 @@
 #define TACTICPOD_REUSABLE 1
 #define TACTICPOD_TCB3_FLASH_ENABLED 1
+#define TACTICPOD_TEST_GPIO_TRACE 1
 #include "hw/Arduino.h"
 uint8_t writes[33]{},modes[33]{};
+unsigned gpioTrace[16]{},gpioTraceCount=0;
 Adc adc;Power power;uint64_t clockUs=1000000;
 namespace MonotonicClock {uint64_t now(){return clockUs;}}
 #include "../../src/battery_runtime.cpp"
+extern "C" unsigned chargingStartupCase(unsigned){
+  writes[14]=writes[22]=HIGH;
+  BatteryRuntime::begin();
+  if(gpioTrace[0]!=(0x10000|(14<<8)|LOW) || gpioTrace[1]!=(0x20000|(14<<8)|OUTPUT))return 1;
+#if TACTICPOD_EXPERIMENTAL_CHARGE_100MA
+  if(gpioTraceCount!=4 || gpioTrace[2]!=(0x10000|(22<<8)|LOW) ||
+     gpioTrace[3]!=(0x20000|(22<<8)|OUTPUT) || writes[22]!=LOW || modes[22]!=OUTPUT)return 2;
+#else
+  if(gpioTraceCount!=3 || gpioTrace[2]!=(0x20000|(22<<8)|INPUT) || modes[22]!=INPUT)return 2;
+#endif
+  BatteryRuntime::begin();
+#if TACTICPOD_EXPERIMENTAL_CHARGE_100MA
+  if(gpioTraceCount!=4)return 3;
+#else
+  if(gpioTraceCount!=3)return 3;
+#endif
+  return 0;
+}
 void complete(int raw){
   if(adc.TASKS_CALIBRATEOFFSET){
     adc.EVENTS_CALIBRATEDONE=1;BatteryRuntime::update(false);
@@ -102,7 +122,12 @@ extern "C" unsigned advisoryAdcCase(unsigned c){
 }
 extern "C" unsigned adcCase(unsigned c){
   BatteryRuntime::begin();
-  if(writes[14]!=LOW || modes[14]!=OUTPUT || modes[22]!=INPUT)return 1;
+  if(writes[14]!=LOW || modes[14]!=OUTPUT)return 1;
+#if TACTICPOD_EXPERIMENTAL_CHARGE_100MA
+  if(writes[22]!=LOW || modes[22]!=OUTPUT)return 1;
+#else
+  if(modes[22]!=INPUT)return 1;
+#endif
   BatteryRuntime::update(false);if(adc.ENABLE)return 2;
   if(c==2 || c==3){
     adc.ENABLE=c==2?1:0;adc.INTENSET=c==3?1:0;BatteryRuntime::update(true);

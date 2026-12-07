@@ -2,6 +2,7 @@
 #include "wiring_constants.h"
 #include "wiring_digital.h"
 #include "nrf.h"
+#include "charging_current.h"
 
 // Project-owned copy of Seeed framework 1.10101.0; see ../README.md.
 // This corrects application-image variant init, NOT reset/bootloader states.
@@ -68,9 +69,7 @@ void initVariant()
     digitalWrite(VBAT_ENABLE, LOW);
     pinMode(VBAT_ENABLE, OUTPUT);
 
-    // Low charging current.
-    // https://wiki.seeedstudio.com/XIAO_BLE#battery-charging-current
-    pinMode(PIN_CHARGING_CURRENT, INPUT);
+    configureChargingCurrent();
 
     pinMode(PIN_QSPI_CS, OUTPUT);
     digitalWrite(PIN_QSPI_CS, HIGH);
