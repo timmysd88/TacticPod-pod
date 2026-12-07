@@ -30,15 +30,17 @@ Simulation-derived voltage bounds in those documents remain model figures only.
 | Requirement | Where | Result |
 | --- | --- | --- |
 | P0.14 LOW before OUTPUT | `variants/tacticpod/Seeed_XIAO_nRF52840/variant.cpp` `initVariant()`; `src/battery_runtime.cpp` `begin()` | `digitalWrite(VBAT_ENABLE, LOW)` precedes `pinMode(..., OUTPUT)`; never driven HIGH |
-| P0.13 input, no pulls | same two places | `pinMode(PIN_CHARGING_CURRENT, INPUT)`; never written or pulled |
+| P0.13 charging selection | `variants/tacticpod/Seeed_XIAO_nRF52840/charging_current.h`, called by both places | Production selects LOW-before-OUTPUT for nominal 100mA; BLE fallback selects INPUT/no-pull for nominal 50mA; never intentionally driven HIGH |
 | Pin mapping | `variant.h`, `g_ADigitalPinMap`, `static_assert` in `battery_runtime.cpp` | 14 -> P0.14, 22 -> P0.13, 32 -> P0.31 |
 | Standby | `src/main.cpp` | Does not touch D0, P0.14 or P0.13 |
 | Bootloader | `platformio.ini`, board JSON | Unchanged; no linker/bootloader override; application-only image |
 | Board | board JSON `seeed-xiao-afruitnrf52-nrf52840` | Non-Plus variant, matches the confirmation's scope |
 
-Enforced in CI by `tests/reusable/startup_tests.py` (variant byte-identity and
-P0.14/P0.13 ordering) and `standby_tests.py`. No P0.13, P0.14, charging or
-bootloader setting was changed by this documentation update.
+Enforced in CI by `tests/reusable/startup_tests.py` and
+`tests/reusable/compiled_startup_tests.py` (variant identity, both charge
+selections, LOW-before-OUTPUT and environment isolation), plus `standby_tests.py`.
+The firmware selection changed; no hardware or bootloader setting was changed
+and no physical charging measurement was made.
 
 ## Remaining caveats (not blockers to development)
 

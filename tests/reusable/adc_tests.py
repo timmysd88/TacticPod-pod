@@ -22,11 +22,10 @@ advisory_cases=('advisory burst is isolated from protection',
     'awake advisory waits for the scheduled protection burst',
     'implausible conversion rejects the advisory burst')
 
-for enabled in (False,True):
-    extra=('-DTACTICPOD_EXPERIMENTAL_CHARGE_100MA=1',) if enabled else ()
-    elf=compile('tests/reusable/adc.cpp',f'battery-real-backend-tests-{int(enabled)}',
+for current_ma,extra in ((100,()),(50,('-DTACTICPOD_CHARGE_50MA=1',))):
+    elf=compile('tests/reusable/adc.cpp',f'battery-real-backend-tests-{current_ma}',
                 ('tests/reusable/hw',),extra)
-    mode='100mA' if enabled else '50mA'
+    mode=f'{current_ma}mA'
     code=Native(elf).call('chargingStartupCase')
     assert code==0,('runtime charging startup',mode,code)
     print('PASS:',mode,'runtime charging startup',flush=True)

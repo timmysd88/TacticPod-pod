@@ -11,17 +11,17 @@ extern "C" unsigned chargingStartupCase(unsigned){
   writes[14]=writes[22]=HIGH;
   BatteryRuntime::begin();
   if(gpioTrace[0]!=(0x10000|(14<<8)|LOW) || gpioTrace[1]!=(0x20000|(14<<8)|OUTPUT))return 1;
-#if TACTICPOD_EXPERIMENTAL_CHARGE_100MA
+#if defined(TACTICPOD_CHARGE_50MA) && TACTICPOD_CHARGE_50MA
+  if(gpioTraceCount!=3 || gpioTrace[2]!=(0x20000|(22<<8)|INPUT) || modes[22]!=INPUT)return 2;
+#else
   if(gpioTraceCount!=4 || gpioTrace[2]!=(0x10000|(22<<8)|LOW) ||
      gpioTrace[3]!=(0x20000|(22<<8)|OUTPUT) || writes[22]!=LOW || modes[22]!=OUTPUT)return 2;
-#else
-  if(gpioTraceCount!=3 || gpioTrace[2]!=(0x20000|(22<<8)|INPUT) || modes[22]!=INPUT)return 2;
 #endif
   BatteryRuntime::begin();
-#if TACTICPOD_EXPERIMENTAL_CHARGE_100MA
-  if(gpioTraceCount!=4)return 3;
-#else
+#if defined(TACTICPOD_CHARGE_50MA) && TACTICPOD_CHARGE_50MA
   if(gpioTraceCount!=3)return 3;
+#else
+  if(gpioTraceCount!=4)return 3;
 #endif
   return 0;
 }
@@ -123,10 +123,10 @@ extern "C" unsigned advisoryAdcCase(unsigned c){
 extern "C" unsigned adcCase(unsigned c){
   BatteryRuntime::begin();
   if(writes[14]!=LOW || modes[14]!=OUTPUT)return 1;
-#if TACTICPOD_EXPERIMENTAL_CHARGE_100MA
-  if(writes[22]!=LOW || modes[22]!=OUTPUT)return 1;
-#else
+#if defined(TACTICPOD_CHARGE_50MA) && TACTICPOD_CHARGE_50MA
   if(modes[22]!=INPUT)return 1;
+#else
+  if(writes[22]!=LOW || modes[22]!=OUTPUT)return 1;
 #endif
   BatteryRuntime::update(false);if(adc.ENABLE)return 2;
   if(c==2 || c==3){

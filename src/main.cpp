@@ -21,6 +21,10 @@
 #include "field_trace.h"
 #include "imu_config.h"
 #include "device_identity.h"
+#include "tcb3_test_limits.h"
+#if TACTICPOD_REUSABLE
+#include "../variants/tacticpod/Seeed_XIAO_nRF52840/charging_current_config.h"
+#endif
 #ifndef TACTICPOD_BUILD_COMMIT
 #define TACTICPOD_BUILD_COMMIT "unknown"
 #endif
@@ -642,7 +646,14 @@ void updateFactory() {
     case 2:
       w.text("FACTORY FIRMWARE ");w.text(strcmp(TACTICPOD_BUILD_COMMIT,"unknown") && !TACTICPOD_BUILD_DIRTY?"PASS":"UNVERIFIED");
       w.text(" version=factory-diagnostics-1 commit=");w.text(TACTICPOD_BUILD_COMMIT);
-      w.text(" dirty=");w.number(TACTICPOD_BUILD_DIRTY);w.text(" env=");w.text(TACTICPOD_BUILD_ENV);w.text("\n");break;
+      w.text(" dirty=");w.number(TACTICPOD_BUILD_DIRTY);w.text(" env=");w.text(TACTICPOD_BUILD_ENV);
+      w.text(" charge_current_nominal_mA=");
+#if TACTICPOD_REUSABLE
+      w.number(TacticPodCharging::nominalCurrentMa);
+#else
+      w.number(50);
+#endif
+      w.text("\n");break;
     case 3:
       w.text("FACTORY IMU ");w.text(factory.imu?"PASS":"FAIL");w.text(" model=LSM6DS3TR-C init_status=");
       if(factory.imuResult<0){w.text("-");w.number(uint64_t(-int64_t(factory.imuResult)));}

@@ -302,11 +302,11 @@ the installed Sense variant: Arduino **14 -> P0.14 READ_BAT**, **32 -> P0.31 AIN
 not header labels or interchangeable raw nRF pin numbers. No board ID was changed.
 
 Seeed documents LOW on P0.14 for voltage sensing, warns about its HIGH state
-during charging, and describes high-impedance P0.13 as nominal 50mA versus LOW
-for 100mA. The implementation keeps the low-current selection and never drives
-the charging-current pin HIGH/LOW or toggles the sense gate HIGH. The wiki's
-prose and its older example differ; the installed core's input-mode default agrees
-with the current prose. [Seeed board guidance](https://wiki.seeedstudio.com/XIAO_BLE/)
+during charging, and describes high-impedance P0.13 as nominal 50mA versus LOW for 100mA.
+Production reusable USB/BLE firmware selects LOW-before-OUTPUT for nominal
+100mA; `tacticpod_reusable_ble_50ma` is the explicit 50mA fallback. The P0.13
+latch is never intentionally driven HIGH. The wiki's older HIGH example is not
+used. [Seeed board guidance](https://wiki.seeedstudio.com/XIAO_BLE/)
 
 **Original vendor boot interval:** installed `variant.cpp::initVariant()` drives
 VBAT_ENABLE HIGH before application setup. The new application asserts LOW before
@@ -410,10 +410,11 @@ User-provided cell information: Soshine 602030, 300mAh, 4.2V charge voltage, 2.7
 discharge limit, reported overcharge/overdischarge/overcurrent/short-circuit
 protection and reported 1.2A maximum charge current. The exact manufacturer's
 datasheet was not located; the 1.2A figure is **not independently confirmed**.
-Do not borrow specifications from other brands' 602030 packs. Firmware leaves
-nominal low charging current, about 50mA (about 0.17C for 300mAh), subject to
-measurement. No temperature range, connector pin order or actual protection trip
-voltage is inferred. See [battery-bench-checklist.md](battery-bench-checklist.md).
+Do not borrow specifications from other brands' 602030 packs. Production firmware
+selects nominal 100mA (about 0.33C for 300mAh); the BLE fallback selects nominal
+50mA (about 0.17C). Neither setting is a measurement of actual cell current.
+No temperature range, connector pin order or actual protection trip voltage is
+inferred. See [battery-bench-checklist.md](battery-bench-checklist.md).
 
 ## Validation, resources and decision
 

@@ -5,7 +5,7 @@ from elftools.elf.elffile import ELFFile
 
 root = Path(__file__).resolve().parents[2]
 for name in ('seeed_xiao_nrf52840_sense', 'tacticpod_reusable_usb',
-             'tacticpod_reusable_ble', 'tacticpod_reusable_ble_experimental_100ma'):
+             'tacticpod_reusable_ble', 'tacticpod_reusable_ble_50ma'):
     path = Path(os.environ.get('PLATFORMIO_BUILD_DIR', root / '.pio/build')) / name / 'firmware.elf'
     with path.open('rb') as stream:
         elf = ELFFile(stream)

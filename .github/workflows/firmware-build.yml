@@ -57,18 +57,22 @@ jobs:
         run: |
           pio run -e seeed_xiao_nrf52840_sense
           if ($LASTEXITCODE -ne 0) { throw "Default build failed" }
+      - name: Build historical TCB3 environments
+        run: |
+          pio run -e tcb3_first_write -e tcb3_append_30s -e tcb3_movement_120s
+          if ($LASTEXITCODE -ne 0) { throw "Historical TCB3 environment build failed" }
       - name: Build tacticpod_reusable_usb
         run: |
           pio run -e tacticpod_reusable_usb -v 2>&1 | Tee-Object -FilePath build.log
           if ($LASTEXITCODE -ne 0) { throw "Firmware build failed" }
-      - name: Build opt-in tacticpod_reusable_ble (no upload)
+      - name: Build tacticpod_reusable_ble (no upload)
         run: |
           pio run -e tacticpod_reusable_ble -v 2>&1 | Tee-Object -FilePath ble-build.log
           if ($LASTEXITCODE -ne 0) { throw "BLE firmware build failed" }
-      - name: Build experimental 100 mA BLE configuration (software testing only)
+      - name: Build tacticpod_reusable_ble_50ma rollback configuration
         run: |
-          pio run -e tacticpod_reusable_ble_experimental_100ma
-          if ($LASTEXITCODE -ne 0) { throw "Experimental BLE firmware build failed" }
+          pio run -e tacticpod_reusable_ble_50ma
+          if ($LASTEXITCODE -ne 0) { throw "50 mA BLE fallback build failed" }
       - name: Regression tests
         id: tests
         continue-on-error: true
@@ -82,6 +86,8 @@ jobs:
           foreach ($f in 'firmware.zip','firmware.hex','firmware.elf') { if (Test-Path "$build/$f") { Copy-Item "$build/$f" "dist/tacticpod_reusable_usb-$f" } }
           $ble = '.pio/build/tacticpod_reusable_ble'
           foreach ($f in 'firmware.zip','firmware.hex','firmware.elf','firmware.map') { if (Test-Path "$ble/$f") { Copy-Item "$ble/$f" "dist/tacticpod_reusable_ble-$f" } }
+          $fallback = '.pio/build/tacticpod_reusable_ble_50ma'
+          foreach ($f in 'firmware.zip','firmware.hex','firmware.elf','firmware.map') { if (Test-Path "$fallback/$f") { Copy-Item "$fallback/$f" "dist/tacticpod_reusable_ble_50ma-$f" } }
           if (Test-Path ble-build.log) { Copy-Item ble-build.log dist/ }
           $core = '.pio-core/packages/framework-arduinoadafruitnrf52'
           New-Item -ItemType Directory -Force dist/framework-evidence | Out-Null
@@ -93,6 +99,7 @@ jobs:
           Copy-Item .pio/reusable-regression-logs dist/regression-logs -Recurse
           pio run -e tacticpod_reusable_usb -t size 2>&1 | Tee-Object -FilePath dist/size.txt
           pio run -e tacticpod_reusable_ble -t size 2>&1 | Tee-Object -FilePath dist/ble-size.txt
+          pio run -e tacticpod_reusable_ble_50ma -t size 2>&1 | Tee-Object -FilePath dist/ble-50ma-size.txt
           $lines = Get-ChildItem dist -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | ForEach-Object {
             "$((Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant())  $($_.Name)" }
           Set-Content -LiteralPath dist/SHA256SUMS.txt -Value $lines

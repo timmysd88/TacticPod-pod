@@ -2,6 +2,12 @@
 
 > **Update 2026-11-02:** Seeed Technical Support has confirmed the P0.14/P0.13/bootloader behaviour (see [seeed-confirmation.md](seeed-confirmation.md)). The bootloader-interval concern and "NO-GO for LiPo connection" below are historical; battery testing now follows [supervised-validation.md](supervised-validation.md) and still needs explicit approval. No electrical measurement by this project is implied.
 
+> **Charging-rate note:** The firmware behavior described in this historical
+> review predates the production-rate promotion. Current reusable USB/BLE builds
+> select nominal 100mA; the BLE-only fallback selects nominal 50mA. See
+> [charging-configuration.md](charging-configuration.md) for current behavior
+> and outstanding physical qualification.
+
 This review respects the stock-board constraint: no extra circuitry, soldering,
 bootloader changes, battery connection or upload. The installed firmware and
 recordings remain untouched. The external-monitor proposal is not a requirement

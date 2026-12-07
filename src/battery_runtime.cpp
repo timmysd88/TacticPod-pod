@@ -80,7 +80,7 @@ void begin(){
 #ifndef TACTICPOD_BATTERY_SIM
   // Assert sink before changing direction, leave enabled even during charging.
   digitalWrite(VBAT_ENABLE,LOW);pinMode(VBAT_ENABLE,OUTPUT);
-  configureChargingCurrent();
+  TacticPodCharging::configure();
 #endif
 }
 #ifdef TACTICPOD_BATTERY_SIM

@@ -75,15 +75,16 @@ strain-relieved leads; no adapter is assumed purchased or available.
    repeated resets or unstable supply rails. Do not start a session. Verify MCU,
    GPS and flash supply behaviour against their actual requirements before logging.
 3. After stable stopped operation, attach USB for diagnostics/charging observation.
-   The firmware leaves the charge-current selection as high-impedance input,
-   nominal low-current mode; no high-current or charge-register command is added.
-   Measure actual pack current and voltage, including while the system runs.
-   Do not infer charge completion/presence from an LED or USB connection alone.
+   The production reusable USB firmware selects nominal 100mA by driving P0.13
+   LOW; it does not add a runtime charging command. Measure actual pack current
+   and voltage, including while the system runs. Do not infer charge
+   completion/presence from an LED or USB connection alone.
 4. Compare measured charge current against the verified pack specification and
-   charger circuit. The nominal 50mA mode is about 0.17C for a 300mAh pack; this
-   arithmetic is not an actual current measurement. Do not select 1.2A or assume
-   the board can deliver it. Verify voltage regulation/termination rather than
-   treating protection cutoff as normal charging control.
+   charger circuit. The production 100mA selection is about 0.33C for a 300mAh
+   pack; the BLE fallback selects nominal 50mA (about 0.17C). These ratios are
+   not actual current measurements. Do not select 1.2A or assume the board can
+   deliver it. Verify voltage regulation/termination rather than treating
+   protection cutoff as normal charging control.
 5. Monitor the pack directly during the first charge within its approved temperature
    limits. No pack-temperature telemetry or thermistor protection has been
    implemented/verified. Stop on unusual heating, swelling, odour, unexpected

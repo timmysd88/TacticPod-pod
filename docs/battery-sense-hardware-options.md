@@ -1,6 +1,11 @@
 # Safest practical sensing architecture
 
-> **Update 2026-11-02:** Seeed Technical Support has confirmed the P0.14/P0.13/bootloader behaviour (see [seeed-confirmation.md](seeed-confirmation.md)). The bootloader-interval concern and "NO-GO for LiPo connection" below are historical; battery testing now follows [supervised-validation.md](supervised-validation.md) and still needs explicit approval. No electrical measurement by this project is implied.
+> **Current charging configuration:** This sensing/rework review predates the
+> production-rate promotion. Reusable USB/BLE builds now select nominal 100mA
+> on P0.13; `tacticpod_reusable_ble_50ma` retains the 50mA fallback. This does
+> not qualify the cell, board, current, temperature or charger behaviour. See
+> [charging-configuration.md](charging-configuration.md) and
+> [Seeed's confirmation](seeed-confirmation.md).
 
 Design recommendation only: **no rework, battery connection, charging or upload
 is authorised or performed here**. The corrected reusable variant removes the
@@ -80,9 +85,10 @@ mode and stale-data handling before using the current short shutdown thresholds.
 Test absent cell, USB-only, reset, NACK/stuck bus and cached readings. No backend
 or monitor configuration writes were implemented in this task.
 
-P0.13 remains INPUT/no-pull for proposed nominal 50mA charging, conditional on
-the exact pack and charger specification. Sensing isolation does not qualify
-charging, polarity or temperature protection.
+The production firmware now selects nominal 100mA on P0.13; the BLE fallback
+selects nominal 50mA. These selections do not establish actual charging current
+or qualify the exact pack, charger, polarity or temperature protection. Sensing
+isolation remains a separate hardware question.
 
 **NO-GO for battery connection/charging now.** Review the circuit/rework plan
 first; the preferred architecture requires no bootloader modification.

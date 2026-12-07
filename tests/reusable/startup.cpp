@@ -28,11 +28,11 @@ extern "C" unsigned startupCase(unsigned c){
     initVariant();
     if(trace[0]!=(0x10000|(14<<8)|LOW) || trace[1]!=(0x20000|(14<<8)|OUTPUT))return 2;
     if(highDrives!=earlierHigh || chargeHigh)return 3;
-#if TACTICPOD_EXPERIMENTAL_CHARGE_100MA
+#if defined(TACTICPOD_CHARGE_50MA) && TACTICPOD_CHARGE_50MA
+    if(trace[2]!=(0x20000|(22<<8)|INPUT) || direction[22]!=INPUT)return 8;
+#else
     if(trace[2]!=(0x10000|(22<<8)|LOW) || trace[3]!=(0x20000|(22<<8)|OUTPUT) ||
        latch[22]!=LOW || direction[22]!=OUTPUT)return 8;
-#else
-    if(trace[2]!=(0x20000|(22<<8)|INPUT) || direction[22]!=INPUT)return 8;
 #endif
     if(latch[14]!=LOW || direction[14]!=OUTPUT)return 4;
     // Preserve original QSPI chip-select and LED state, and leave ADC untouched.

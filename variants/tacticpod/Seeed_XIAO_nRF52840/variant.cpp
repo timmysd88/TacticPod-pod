@@ -69,7 +69,7 @@ void initVariant()
     digitalWrite(VBAT_ENABLE, LOW);
     pinMode(VBAT_ENABLE, OUTPUT);
 
-    configureChargingCurrent();
+    TacticPodCharging::configure();
 
     pinMode(PIN_QSPI_CS, OUTPUT);
     digitalWrite(PIN_QSPI_CS, HIGH);

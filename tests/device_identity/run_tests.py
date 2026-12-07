@@ -22,10 +22,11 @@ for index,value in enumerate(values):
     metadata=m.get('identityMetadata',72)
     assert metadata[16:24]==struct.pack('<Q',value) and struct.unpack_from('<I',metadata,68)[0]==1
 print('PASS: six UID patterns, leading zeros, exact uint64 decimal, bounded JSON, legacy metadata encoding and display collision semantics',flush=True)
-elf=build('console')
-for case in range(9):
-    result=Native(elf).call('identityConsole',case);assert not result,('console',case,result)
-print('PASS: real console parser, fault-independent identity, export guards, factory fault reporting, backpressure, cancellation and timeout',flush=True)
+for current_ma,charge_flags in ((100,()),(50,('-DTACTICPOD_CHARGE_50MA=1',))):
+    elf=build('console',ext=charge_flags)
+    for case in range(9):
+        result=Native(elf).call('identityConsole',case);assert not result,('console',current_ma,case,result)
+    print('PASS:',current_ma,'mA factory diagnostics; real console parser, fault-independent identity, export guards, fault reporting, backpressure, cancellation and timeout',flush=True)
 elf=build('ble',('tests/reusable/ble_transport','tests/flash_write'),('--specs=nosys.specs','-Wall','-Wextra','-Werror'))
 for device in range(2):
     result=Native(elf).call('identityBle',device);assert not result,('BLE',device,result)

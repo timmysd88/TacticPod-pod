@@ -1,6 +1,13 @@
 # Battery sensing startup safety review
 
-> **Update 2026-11-02:** Seeed Technical Support has confirmed the P0.14/P0.13/bootloader behaviour (see [seeed-confirmation.md](seeed-confirmation.md)). The bootloader-interval concern and "NO-GO for LiPo connection" below are historical; battery testing now follows [supervised-validation.md](supervised-validation.md) and still needs explicit approval. No electrical measurement by this project is implied.
+> **Current charging configuration:** The original review below predates the
+> production-rate promotion. Reusable USB/BLE builds now select nominal 100mA
+> on P0.13; `tacticpod_reusable_ble_50ma` retains the 50mA fallback. The exact
+> battery, board revision, current, temperature and charger behaviour remain
+> unqualified. See [charging-configuration.md](charging-configuration.md).
+> Seeed's P0.14/P0.13/bootloader confirmation is in
+> [seeed-confirmation.md](seeed-confirmation.md). No electrical measurement by
+> this project is implied.
 
 **NO-GO for connecting or charging the LiPo.** The known variant HIGH interval
 is corrected in the separate reusable build. Reset, power ramp and bootloader
@@ -25,7 +32,7 @@ path. Both installed variants agree on battery pins. Framework package is
 | `main()` calls vendor `initVariant()` | `variants/Seeed_XIAO_nRF52840/variant.cpp` | **pinMode(14, OUTPUT)** exposes the HIGH latch, then **digitalWrite(14, HIGH)** retains it. Original comment says disable battery reading. |
 | Same vendor variant | As above | P0.13 INPUT/no-pull selects low current; QSPI CS/LED defaults follow. |
 | Scheduler -> loop task | `main.cpp::loop_task` | TinyUSB initialisation, optional debug serial, then setup. |
-| Application setup | `src/main.cpp`, `src/battery_runtime.cpp` | First setup action calls `BatteryRuntime::begin()`: LOW latch before OUTPUT and P0.13 INPUT. Too late to prevent the original interval. |
+| Application setup | `src/main.cpp`, `src/battery_runtime.cpp` | `BatteryRuntime::begin()` configures P0.14 LOW-before-OUTPUT and applies the shared compile-time P0.13 selection. Too late to prevent the original interval. |
 
 There is no measured millisecond duration for that HIGH interval. The installed
 `SystemInit()` has no explicit P0.13/14/31 configuration; this does not establish
@@ -42,15 +49,19 @@ the original header, pin map, QSPI CS and LED behaviour. Battery initialisation 
 ```cpp
 digitalWrite(VBAT_ENABLE, LOW); // Clear HIGH latch before enabling output.
 pinMode(VBAT_ENABLE, OUTPUT);  // P0.14 sinks divider, no HIGH interval here.
-pinMode(PIN_CHARGING_CURRENT, INPUT); // P0.13, no pulls, low-current mode.
+TacticPodCharging::configure(); // P0.13; production 100mA, BLE fallback 50mA.
 ```
 
-The application repeats this policy idempotently. A compile guard restricts the
-variant to the reusable profile. Vendor sources, default environment, firmware
+The application repeats the P0.14 policy idempotently. P0.13 uses the shared
+compile-time helper: production builds preload LOW before OUTPUT for nominal
+100mA, while the BLE fallback selects INPUT without pulls for nominal 50mA.
+Variant and runtime call the same helper. A compile guard restricts the variant
+to the reusable profile. Vendor sources, default environment, firmware
 board identity, linker/USB settings and bootloader selection remain unchanged.
 Recorder, GPS, ADC implementation, flash guards and frozen binary formats are
 unchanged. The compiled ELF was inspected: its `initVariant()` first calls
-`digitalWrite(14,0)`, then `pinMode(14,1)`, then `pinMode(22,0)`.
+`digitalWrite(14,0)`, then `pinMode(14,1)`; the production image clears P0.13's
+latch before enabling its output. The BLE fallback leaves P0.13 as input.
 
 Setup-only code cannot prevent the original earlier HIGH. This variant override
 removes that application-image interval without patching the installed core.
@@ -106,33 +117,33 @@ prolonged DFU, power ramp/loss, brownout, USB transitions or watchdog reset.
 
 P0.13 is Arduino index22, separate from P0.14 index14 and P0.31 index32. Seeed's
 current prose specifies INPUT/high impedance with no pulls for nominal **50mA**,
-and OUTPUT LOW for nominal 100mA. Installed `pinMode(INPUT)` explicitly disables
-pulls. Preserve INPUT in both controlled startup and runtime; add no higher-current
-command. The wiki's older HIGH-output example conflicts with its current prose
-and is not adopted.
+and OUTPUT LOW for nominal 100mA. Production reusable USB/BLE builds select
+LOW-before-OUTPUT; the BLE fallback selects INPUT/no-pull. The wiki's older
+HIGH-output example conflicts with its current prose and is not adopted.
 
-50mA/300mAh is approximately **0.167C**, the proposed conservative board mode,
-conditional on this exact pack's verified charge-current/temperature specification
-and actual charger circuit. No charge current or voltage has been physically
-measured here. The user-reported Soshine602030 protection, 1.2A maximum, 4.2V
-charge voltage and 2.75V discharge cutoff are not an independently verified pack
-datasheet. Capacity/protection alone does not authorise charging. P0.17/LED/USB
-presence cannot prove cell presence, current, termination or thermal safety.
-The published circuit uses a fixed TS resistor; pack-temperature sensing is not
-qualified. Firmware declining to initialise the monitor does not disable the
-hardware charger. P0.13's earlier boot/reset states are also unqualified.
+The production 100mA selection is approximately **0.333C** for the supplier-
+listed 300mAh cell; the 50mA fallback is approximately **0.167C**. These are
+ratios of nominal values, not actual current measurements or proof of battery
+compatibility. No charge current or temperature has been physically measured
+here. The user-reported Soshine 602030 protection, 1.2A maximum and 4.2V charge
+voltage are not independently verified manufacturer limits. Capacity/protection
+alone does not authorise charging. P0.17/LED/USB presence cannot prove cell
+presence, current, termination or thermal safety. The published circuit uses a
+fixed TS resistor; pack-temperature sensing is not qualified. Firmware declining
+to initialise the monitor does not disable the hardware charger. P0.13's earlier
+boot/reset states are also unqualified.
 
 ## Tests and limitations
 
 `tests/reusable/startup_tests.py` executes the **actual corrected ARM variant**
 with GPIO model backends. Cases cover USB-only, battery-present and USB-charging
 contexts, ten simulated resets, inherited-output-HIGH hazard and original-variant
-negative control. Checks include LOW-before-OUTPUT, P0.13 no-pull INPUT, unchanged
-pin map/header, QSPI/LED state, untouched ADC pin, core call order and build
-isolation. Supply contexts have identical GPIO requirements; this is not an
-analog charger simulation. Negative controls deliberately detect pre-variant
-hazards rather than certify the entire boot. Ideal divider tests flag HIGH and
-high-impedance risk. Existing ADC/policy/integration tests cover USB-only untrusted
+negative control. Checks include production LOW-before-OUTPUT, fallback and
+historical P0.13 no-pull INPUT, unchanged pin map/header, QSPI/LED state,
+untouched ADC pin, core call order and build isolation. Supply contexts have
+identical GPIO requirements; this is not an analog charger simulation. Negative
+controls deliberately detect pre-variant hazards rather than certify the entire
+boot. Ideal divider tests flag HIGH and high-impedance risk. Existing ADC/policy/integration tests cover USB-only untrusted
 readings, calibration gates, drain/finalisation and interrupted recovery.
 
 Builds, full regression results and corrected hashes are archived under

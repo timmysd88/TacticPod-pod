@@ -40,7 +40,7 @@ def run(profile,inherited=False):
     call('_Z11initVariantv')
     delta=len(high)-before
     reusable=profile.startswith('tacticpod_reusable_')
-    experimental=profile=='tacticpod_reusable_ble_experimental_100ma'
+    high_current=profile in ('tacticpod_reusable_usb','tacticpod_reusable_ble')
     if reusable:
         assert trace[split]==(0x5000050c,1<<14)
         assert trace[split+1][0]==0x50000738 and trace[split+1][1]&1
@@ -48,7 +48,7 @@ def run(profile,inherited=False):
     else:assert delta>0 and latch&(1<<14) and direction[14]
     cnf13=struct.unpack('<I',m.mem_read(0x50000734,4))[0]
     assert not cnf13&(3<<2) # No pulls.
-    if experimental:
+    if high_current:
         assert cnf13&1 and not latch&(1<<13) and not charge_high
         charge_clear=next(i for i,(a,v) in enumerate(trace[split:],split)
                           if a==0x5000050c and v==(1<<13))
@@ -66,7 +66,7 @@ def run(profile,inherited=False):
 
 profiles=('seeed_xiao_nrf52840_sense','tcb3_first_write','tcb3_append_30s',
           'tcb3_movement_120s','tacticpod_reusable_usb','tacticpod_reusable_ble',
-          'tacticpod_reusable_ble_experimental_100ma')
+          'tacticpod_reusable_ble_50ma')
 results=[run(profile) for profile in profiles]+[run('tacticpod_reusable_usb',True)]
 (out/'compiled-startup-results.json').write_text(json.dumps(results,indent=2)+'\n')
 for r in results:print('PASS:',r['profile'],'inherited=',r['inherited_output'],
