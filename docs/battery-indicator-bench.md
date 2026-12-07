@@ -14,6 +14,23 @@ cancel it. An unavailable or invalid reading produces no battery colour.
 The existing `BAT STATUS` report includes the last advisory sample as
 historical and untrusted; it is not reused for protection or a later display.
 
+## Physical functional acceptance
+
+On 7 December 2026, the pod owner reported that all 10 physical functional
+acceptance tests for PR #31 passed on the test pod. Individual test results and
+measurement records were not supplied here, so this report does not establish
+which measurement-based checks below have been completed.
+
+The previously reported intermittent GPS activity after upload and USB
+transitions has not recurred and is currently not reproducible. This does not
+establish the cause of the earlier observation or measure GPS power.
+
+Battery percentage accuracy, electrical qualification, and standby current
+measurements remain outstanding. The advisory thresholds and existing battery
+protection configuration are unchanged.
+
+## Remaining qualification checklist
+
 - Establish board revision, battery and bootloader provenance; follow the
   approved safety procedure and [startup review](stock-board-battery-startup.md).
   Measure P0.14 and P0.31, supply rails and charge current across power-up,
