@@ -14,3 +14,15 @@ for i,name in enumerate(('real-backend register sequencing','ADC timeout without
     'disarmed cell drains pending conversion and returns to normal idle pace')):
     m=Native(elf);code=m.call('adcCase',i);assert code==0,(name,code)
     print('PASS:',name,flush=True)
+
+for i,name in enumerate(('advisory burst is isolated from protection',
+    'advisory timeout is isolated', 'invalid advisory reading is isolated',
+    'noisy advisory burst is isolated', 'VBUS cancels advisory burst',
+    'VBUS refuses request', 'cancelled burst cannot publish',
+    'armed protection retains normal cadence and trust',
+    'already running burst cannot supply an advisory sample',
+    'newly armed protection preempts an advisory burst',
+    'awake advisory waits for the scheduled protection burst',
+    'implausible conversion rejects the advisory burst')):
+    m=Native(elf);code=m.call('advisoryAdcCase',i);assert code==0,(name,code)
+    print('PASS:',name,flush=True)

@@ -30,8 +30,11 @@
 #ifndef TACTICPOD_BUILD_DIRTY
 #define TACTICPOD_BUILD_DIRTY 1
 #endif
-#if TACTICPOD_BLE
+#if TACTICPOD_REUSABLE
 #include "ble_gesture.h"
+#include "battery_indicator.h"
+#endif
+#if TACTICPOD_BLE
 #include "ble_runtime.h"
 #endif
 
@@ -83,11 +86,12 @@ int beginImu() {
 static_assert(PIN_A0 == 0, "Record button must use XIAO D0/P0.02");
 PhysicalButton::StateMachine physicalButton;
 StatusLed::Scheduler userLed;
+BatteryIndicator::Controller batteryIndicator;
 bool lastButtonPressed=false, lastStopArmed=false;
 
 void setUserLed(StatusLed::Color color) {
-  const bool red = color == StatusLed::Color::Red;
-  const bool green = color == StatusLed::Color::Green;
+  const bool red = color == StatusLed::Color::Red || color == StatusLed::Color::Yellow;
+  const bool green = color == StatusLed::Color::Green || color == StatusLed::Color::Yellow;
   const bool blue = color == StatusLed::Color::Blue;
   digitalWrite(LED_RED, red ? LOW : HIGH);
   digitalWrite(LED_GREEN, green ? LOW : HIGH);
@@ -96,9 +100,16 @@ void setUserLed(StatusLed::Color color) {
 
 Standby::Policy standbyPolicy;
 bool startAttempt = false;
-#if TACTICPOD_BLE
 BleGesture::Classifier bleGesture;
-#endif
+
+StatusLed::Color batteryColor() {
+  switch(batteryIndicator.color()){
+    case BatteryIndicator::Band::Red: return StatusLed::Color::Red;
+    case BatteryIndicator::Band::Yellow: return StatusLed::Color::Yellow;
+    case BatteryIndicator::Band::Green: return StatusLed::Color::Green;
+    default: return StatusLed::Color::Off;
+  }
+}
 
 struct FlashIo {
   void begin() { SPI.beginTransaction(SPISettings(kFlashClockHz, MSBFIRST, SPI_MODE0)); digitalWrite(kFlashCsPin, LOW); }
@@ -155,25 +166,44 @@ void updateFieldControls() {
   }
   if(physicalButton.stopArmed() && !lastStopArmed)FieldTrace::note(FieldTrace::Kind::StopArmed,now);
   lastStopArmed=physicalButton.stopArmed();
-#if TACTICPOD_BLE
-  BleMode::Inputs ble;
-  ble.recording = Tcb3Session::recording() || Recorder::recording();
-  ble.sessionBusy = Tcb3Session::exclusive() || Recorder::exclusive() ||
+  const bool recordingActive = Tcb3Session::recording() || Recorder::recording();
+  const bool sessionBusy = Tcb3Session::exclusive() || Recorder::exclusive() ||
     CompactRecorder::capturing() || RamObservations::capturing() || RamObservations::fastImu() ||
     GpsReceiver::busy() || identityRequested || identityRunning ||
     !FlashWriteTest::diagnosticsAllowed() || startAttempt;
+  bool bleActive = false;
+#if TACTICPOD_BLE
+  bleActive = BleRuntime::active();
+#endif
+  const bool gestureEligible = !recordingActive && !sessionBusy && !Tcb3Session::faulted() &&
+    !bleActive && !FlashDiagnostics::factoryActive();
+  const BleGesture::Event gesture = bleGesture.update(pressed, now, gestureEligible);
+#if TACTICPOD_BLE
+  BleMode::Inputs ble;
+  ble.recording = recordingActive;
+  ble.sessionBusy = sessionBusy;
   ble.faulted = Tcb3Session::faulted();
   ble.startHold = action == PhysicalButton::Action::Start;
-  const bool eligible = !ble.recording && !ble.sessionBusy && !ble.faulted &&
-    !BleRuntime::active() && !FlashDiagnostics::factoryActive();
-  ble.doubleTap = bleGesture.update(pressed, now, eligible) == BleGesture::Event::DoubleTap;
+  ble.doubleTap = gesture == BleGesture::Event::DoubleTap;
   if (ble.doubleTap && !standbyPolicy.inStandby() && !enterStandby()) {
     ble.doubleTap = false;
     Serial.println("BLE refused: external flash is not quiescent.");
     userLed.notify(StatusLed::Event::StartFailed, now);
   }
   BleRuntime::update(now, ble);
-  if (BleRuntime::active()) {
+  bleActive = BleRuntime::active();
+#endif
+  const bool vbus = BatteryRuntime::usbPresent();
+  const bool advisoryEligible = gestureEligible && !bleActive && !bool(Serial) &&
+    !userLed.eventActive() && action == PhysicalButton::Action::None;
+  const BatteryIndicator::Action batteryAction = batteryIndicator.update(
+    now, MonotonicClock::now(), vbus, advisoryEligible, pressed,
+    gesture == BleGesture::Event::SingleTap, BatteryRuntime::advisorySample());
+  if(batteryAction == BatteryIndicator::Action::Cancel)BatteryRuntime::cancelAdvisory();
+  else if(batteryAction == BatteryIndicator::Action::Request && !BatteryRuntime::requestAdvisory())
+    batteryIndicator.refused();
+#if TACTICPOD_BLE
+  if (bleActive) {
     setUserLed(BleRuntime::ledColor(millis()));
     return; // In particular, never forward an advertising-cancel hold to recording.
   }
@@ -207,7 +237,7 @@ void updateFieldControls() {
   in.recording = recording;
   in.sessionBusy = Tcb3Session::exclusive();
   in.faulted = Tcb3Session::faulted();
-  in.usbPresent = BatteryRuntime::usbPresent();
+  in.usbPresent = vbus;
   in.serialOpen = bool(Serial);
   in.gpsBusy = GpsReceiver::busy();
   in.captureActive = CompactRecorder::capturing() || RamObservations::capturing() ||
@@ -229,11 +259,12 @@ void updateFieldControls() {
      !identityRequested && !identityRunning && !FlashDiagnostics::factoryActive())
     (void)GpsReceiver::suspend();
   if (standbyPolicy.inStandby()) {
-    setUserLed(StatusLed::Color::Off);
+    setUserLed(batteryColor());
     return;
   }
 
-  setUserLed(userLed.update(now, Tcb3Session::faulted(), recording, startAttempt));
+  const StatusLed::Color operatingColor = userLed.update(now, Tcb3Session::faulted(), recording, startAttempt);
+  setUserLed(batteryIndicator.current()==BatteryIndicator::State::Showing ? batteryColor() : operatingColor);
 }
 
 // Requested explicitly while stopped; one bounded line per foreground slice.
@@ -249,11 +280,10 @@ void flushFieldTrace() {
 
 // Standby pace: no GPS/IMU/flash/LED work. D0 is polled; sleeping is the RTOS tickless idle.
 void standbyIdle() {
-  BatteryRuntime::update(BatteryRuntime::monitor().s.cell);
+  BatteryRuntime::updateAdvisory(BatteryRuntime::monitor().s.cell,
+    batteryIndicator.current()==BatteryIndicator::State::Measuring);
   unsigned pace = digitalRead(PIN_A0) == LOW ? 10 : 50;
-#if TACTICPOD_BLE
   if (bleGesture.wantsFastPoll()) pace=10;
-#endif
   delay(BatteryRuntime::idleDelayMs(pace));
 }
 #endif

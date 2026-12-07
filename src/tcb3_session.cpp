@@ -805,8 +805,8 @@ void update(bool allow){
   }
 #if TACTICPOD_REUSABLE
   if(batActive && !lineSize){
-    const unsigned n=batIndex<=8?BatteryRuntime::formatLine(batReport,batIndex,line,sizeof(line))
-      :batIndex==9?BatteryRuntime::format(line,sizeof(line)):0;
+    const unsigned n=batIndex<=9?BatteryRuntime::formatLine(batReport,batIndex,line,sizeof(line))
+      :batIndex==10?BatteryRuntime::format(line,sizeof(line)):0;
     if(n){lineSize=n;++batIndex;}else batActive=false;
   }
 #endif

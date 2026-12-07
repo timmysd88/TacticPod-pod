@@ -21,6 +21,85 @@ void measure(const int* raws,unsigned n){
 }
 void measureSteady(int raw){int r[BatteryRuntime::kBurstSamples];for(auto& x:r)x=raw;measure(r,BatteryRuntime::kBurstSamples);}
 bool has(const char* line,const char* text){return strstr(line,text)!=nullptr;}
+extern "C" unsigned advisoryAdcCase(unsigned c){
+    BatteryRuntime::begin();
+    auto& m=BatteryRuntime::monitor();
+    const Battery::State before=m.s;
+    const Battery::Limits limits=m.limits;
+    if(c==7){
+      m.calibrate(1000000);m.cell(true);
+      if(!BatteryRuntime::requestAdvisory())return 20;
+      BatteryRuntime::updateAdvisory(true,true);measureSteady(1500);
+      if(BatteryRuntime::advisorySample().state!=BatteryRuntime::AdvisoryState::Ready ||
+         m.s.samples!=1 || !m.s.cell || !m.s.calibrated)return 21;
+      for(unsigned i=0;i<2;++i){clockUs+=1000000;BatteryRuntime::update(true);measureSteady(1500);}
+      return m.trusted(clockUs) && m.mayStart(clockUs)?0:22;
+    }
+    if(c==8){
+      BatteryRuntime::update(true);
+      if(!BatteryRuntime::requestAdvisory())return 23;
+      measureSteady(1500);
+      if(BatteryRuntime::advisorySample().state!=BatteryRuntime::AdvisoryState::Pending)return 24;
+      clockUs+=1000000;BatteryRuntime::update(true);measureSteady(1500);
+      return BatteryRuntime::advisorySample().state==BatteryRuntime::AdvisoryState::Ready?0:25;
+    }
+    if(c==10){
+      BatteryRuntime::update(true);measureSteady(1500);
+      if(!BatteryRuntime::requestAdvisory())return 26;
+      BatteryRuntime::updateAdvisory(true,true);
+      if(adc.ENABLE || BatteryRuntime::advisorySample().state!=BatteryRuntime::AdvisoryState::Pending)return 27;
+      clockUs+=1000000;BatteryRuntime::update(true);measureSteady(1500);
+      return BatteryRuntime::advisorySample().state==BatteryRuntime::AdvisoryState::Ready?0:28;
+    }
+    if(c==5){power.USBREGSTATUS=1;return BatteryRuntime::requestAdvisory()?1:0;}
+    if(!BatteryRuntime::requestAdvisory() || BatteryRuntime::requestAdvisory())return 2;
+    BatteryRuntime::updateAdvisory(false,true);
+    if(!BatteryDetail::burstAdvisory || !BatteryDetail::phase)return 3;
+    if(c==9){
+      m.calibrate(1000000);m.cell(true);complete(1500);
+      if(adc.ENABLE || BatteryRuntime::advisorySample().state!=BatteryRuntime::AdvisoryState::Failed ||
+         m.s.samples)return 29;
+      BatteryRuntime::update(true);
+      return BatteryDetail::phase && !BatteryDetail::burstAdvisory?0:30;
+    }
+    if(c==1){clockUs+=20001;BatteryRuntime::updateAdvisory(false,true);}
+    else if(c==2){complete(0);}
+    else if(c==11){complete(700);}
+    else if(c==3){
+      const int raws[5]={1400,1500,1600,1700,1800};
+      complete(raws[0]);
+      for(unsigned i=1;i<5;++i){BatteryRuntime::updateAdvisory(false,true);complete(raws[i]);}
+    }else if(c==4){
+      power.USBREGSTATUS=1;complete(1500);
+    }else if(c==6){
+      BatteryRuntime::cancelAdvisory();complete(1500);
+    }else{
+      complete(1500);
+      for(unsigned i=1;i<5;++i){BatteryRuntime::updateAdvisory(false,true);complete(1500);}
+    }
+    const auto sample=BatteryRuntime::advisorySample();
+    if(c==0 && (sample.state!=BatteryRuntime::AdvisoryState::Ready || sample.nominalMv!=3904))return 4;
+    if(c==0){
+      BatteryRuntime::cancelAdvisory();clockUs+=2000000;
+      BatteryRuntime::Report report;char line[160];BatteryRuntime::capture(report);
+      BatteryRuntime::formatLine(report,9,line,sizeof(line));
+      if(!has(line,"Advisory: 3.90 V") || !has(line,"untrusted") ||
+         !has(line,"age 2 s") || !has(line,"not protection"))return 31;
+    }
+    if(((c>=1 && c<=4) || c==11) && sample.state!=BatteryRuntime::AdvisoryState::Failed)return 5;
+    if(c==6 && sample.state!=BatteryRuntime::AdvisoryState::Idle)return 6;
+    if(adc.ENABLE || BatteryDetail::phase || BatteryDetail::burstCount)return 7;
+    if(m.s.samples!=before.samples || m.s.invalid!=before.invalid ||
+       m.s.nominalMv!=before.nominalMv || m.s.mv!=before.mv ||
+       m.s.filteredMv!=before.filteredMv || m.s.lastUs!=before.lastUs ||
+       m.s.valid!=before.valid || m.s.calibrated!=before.calibrated ||
+       m.s.cell!=before.cell || m.s.warning!=before.warning ||
+       m.s.stop!=before.stop || m.s.hard!=before.hard ||
+       m.limits.warn!=limits.warn || m.limits.stop!=limits.stop ||
+       m.limits.hard!=limits.hard || m.limits.recover!=limits.recover ||
+       BatteryRuntime::timeouts() || !m.mayStart(clockUs))return 8;
+    return 0;
+}
 extern "C" unsigned adcCase(unsigned c){
   BatteryRuntime::begin();
   if(writes[14]!=LOW || modes[14]!=OUTPUT || modes[22]!=INPUT)return 1;
@@ -93,7 +172,8 @@ extern "C" unsigned adcCase(unsigned c){
       "Category: HALF","ADC: CALIBRATED","Measurement: TRUSTED","Charging: UNKNOWN","Low-voltage protection: ARMED"};
     for(unsigned i=0;i<9;++i){unsigned n=BatteryRuntime::formatLine(r,i,l,sizeof(l));
       if(!n || n>200 || !has(l,want[i]) || l[n-1]!='\n')return 19;}
-    if(BatteryRuntime::formatLine(r,9,l,sizeof(l)))return 20;
+    if(!BatteryRuntime::formatLine(r,9,l,sizeof(l)) || !has(l,"Advisory: UNAVAILABLE") ||
+       BatteryRuntime::formatLine(r,10,l,sizeof(l)))return 20;
     if(!strstr(output,"gain_ppm=1000000") || !strstr(output,"limits=3600/3500/3300/3700") || n>=255 || output[n-1]!='\n')return 14;
   }
   if(c==9){
