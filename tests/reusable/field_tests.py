@@ -7,6 +7,14 @@ elf=compile('tests/reusable/field_integration.cpp','field-integration-tests',
     ('tests/recording','tests/flash_write','lib/TinyGPSPlus/src'),
     (ROOT/'lib/TinyGPSPlus/src/TinyGPS++.cpp',))
 seed=(ROOT/'tests/reusable/fixtures/physical-three-sessions.bin').read_bytes()
+for c,name in enumerate(('standby advisory display and expiry without peripheral wake',
+    'VBUS cancels illuminated advisory', 'invalid advisory does not illuminate',
+    'VBUS during gesture prevents advisory')):
+    m=Native(elf);m.call('reusableInit');m.m.mem_write(m.s['SPI'],seed)
+    code=m.call('batteryFieldCase',c,limit=4000000000)
+    assert code==0,(name,code)
+    assert bytes(m.m.mem_read(m.s['SPI'],len(seed)))==seed
+    print('PASS:',name,flush=True)
 for c,name in enumerate(('main-loop delayed footer; solid green only while recording, no stop animation; held/bounced button; idle off',
     'failed finalisation never confirms green', 'receiver RAM reset during standby recovered before one button session',
     'awake profile loss uses ACK and actual readback recovery',

@@ -34,7 +34,7 @@ static bool isLow(const Vec& w, uint32_t t) {
   return false;
 }
 
-struct Result { int doubleTaps; int starts; };
+struct Result { int doubleTaps; int starts; int singleTaps; };
 
 // Samples like the firmware: 50 ms standby poll (with a phase offset) until the classifier asks
 // for fast polling, then 10 ms. fixedStep > 0 forces a constant sample period (boundary tests).
@@ -42,7 +42,7 @@ static Result run(const Vec& w, uint32_t endMs, uint32_t phase = 0, uint32_t fix
                   bool withButton = false) {
   BleGesture::Classifier gesture;
   PhysicalButton::StateMachine button;
-  Result r = {0, 0};
+  Result r = {0, 0, 0};
   uint32_t t = 0;
   const uint32_t first = phase;
   // Idle (released) samples before any press let the classifier arm.
@@ -53,7 +53,9 @@ static Result run(const Vec& w, uint32_t endMs, uint32_t phase = 0, uint32_t fix
   t = 200 + first;
   while (t < endMs) {
     const bool low = isLow(w, t);
-    if (gesture.update(low, t, true) == BleGesture::Event::DoubleTap) ++r.doubleTaps;
+    const BleGesture::Event event=gesture.update(low, t, true);
+    if (event == BleGesture::Event::DoubleTap) ++r.doubleTaps;
+    if (event == BleGesture::Event::SingleTap) ++r.singleTaps;
     if (withButton && button.update(low, t, false, false) == PhysicalButton::Action::Start) ++r.starts;
     t += fixedStep ? fixedStep : (gesture.wantsFastPoll() ? 10 : 50);
   }
@@ -89,6 +91,21 @@ static void gestureTests() {
   CHECK(run(Vec(1, Press{1000, 100}), 4000).doubleTaps == 0);
   CHECK(run(Vec(1, Press{1000, 700}), 4000).doubleTaps == 0);
   CHECK(run(Vec(), 4000).doubleTaps == 0);
+  CHECK(run(Vec(1, Press{1000, 100}), 1601, 0, 1).singleTaps == 0);
+  CHECK(run(Vec(1, Press{1000, 100}), 1602, 0, 1).singleTaps == 1);
+  CHECK(run(taps(1000, 100, 500, 100), 4000, 0, 1).singleTaps == 0);
+  CHECK(run(taps(1000, 100, 150, 800), 4000, 0, 1).singleTaps == 0);
+  CHECK(run(Vec(1, Press{1000, 700}), 4000, 0, 1).singleTaps == 0);
+  {
+    BleGesture::Classifier c;
+    const uint32_t t=0xffffff00u;
+    c.update(false,t,true);c.update(false,t+40,true);
+    c.update(true,t+100,true);c.update(true,t+110,true);
+    c.update(false,t+200,true);c.update(false,t+240,true);
+    CHECK(c.update(false,t+700,true)==BleGesture::Event::None);
+    CHECK(c.update(false,t+701,true)==BleGesture::Event::SingleTap);
+    CHECK(c.update(false,t+702,true)==BleGesture::Event::None);
+  }
 
   // Window boundary (1 ms sampling): gap = first release to second press start.
   CHECK(run(taps(1000, 100, 499, 100), 4000, 0, 1).doubleTaps == 1);
@@ -155,16 +172,16 @@ static void gestureTests() {
   {
     BleGesture::Classifier c;
     int events = 0;
-    for (uint32_t t = 0; t < 400; t += 10) events += c.update(true, t, true) == BleGesture::Event::DoubleTap;
+    for (uint32_t t = 0; t < 400; t += 10) events += c.update(true, t, true) != BleGesture::Event::None;
     CHECK(events == 0);
     // Gesture while disabled (recording / BLE active) never fires.
     for (uint32_t t = 400; t < 3000; t += 10) {
       const bool low = isLow(taps(1000, 100, 150, 100), t);
-      events += c.update(low, t, false) == BleGesture::Event::DoubleTap;
+      events += c.update(low, t, false) != BleGesture::Event::None;
     }
     CHECK(events == 0);
     // Re-enabled while the button is still held: needs a release before it arms.
-    for (uint32_t t = 3000; t < 3200; t += 10) events += c.update(true, t, true) == BleGesture::Event::DoubleTap;
+    for (uint32_t t = 3000; t < 3200; t += 10) events += c.update(true, t, true) != BleGesture::Event::None;
     CHECK(events == 0);
     CHECK(c.wantsFastPoll() == false);
   }

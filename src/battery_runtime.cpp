@@ -10,6 +10,8 @@ Battery::Gauge gauge;
 bool loadActive=false;
 bool initialized=false;uint32_t timeoutCount=0;
 uint64_t due=0,began=0;unsigned phase=0;
+BatteryRuntime::AdvisorySample advisory,lastAdvisory;
+uint32_t advisoryGeneration=0,burstGeneration=0;
 #ifdef TACTICPOD_BATTERY_SIM
 uint32_t simMv=4000;bool simValid=false,simUsb=false;
 #else
@@ -20,6 +22,7 @@ bool offsetDone=false;
 constexpr uint32_t kMaxMiddleSpreadMv=80,kBurstWindowUs=500000,kMeasureIntervalUs=1000000;
 uint32_t burst[BatteryRuntime::kBurstSamples]{};unsigned burstCount=0;
 uint64_t burstDue=0,burstStarted=0;uint32_t noisyCount=0;
+bool burstAdvisory=false,burstForAdvisory=false;
 static_assert(VBAT_ENABLE==14 && PIN_VBAT==32 && PIN_CHARGING_CURRENT==22,"BSP battery mapping must be reviewed");
 void releaseAdc(){NRF_SAADC->ENABLE=0;phase=0;}
 #endif
@@ -42,6 +45,33 @@ bool usbPresent(){
   return (NRF_POWER->USBREGSTATUS & POWER_USBREGSTATUS_VBUSDETECT_Msk)!=0;
 #endif
 }
+bool requestAdvisory(){
+  if(usbPresent() || advisory.state==AdvisoryState::Pending)return false;
+  ++advisoryGeneration;
+  advisory=AdvisorySample{};
+  advisory.state=AdvisoryState::Pending;
+  return true;
+}
+void cancelAdvisory(){
+  ++advisoryGeneration;
+  advisory=AdvisorySample{};
+}
+AdvisorySample advisorySample(){return advisory;}
+static void finishAdvisory(uint32_t generation,uint32_t mv,uint64_t now){
+  if(generation!=advisoryGeneration || advisory.state!=AdvisoryState::Pending)return;
+  if(usbPresent() || mv<2000 || mv>4400){
+    advisory.state=AdvisoryState::Failed;
+    lastAdvisory=advisory;
+    return;
+  }
+  advisory.nominalMv=mv;advisory.sampledUs=now;advisory.state=AdvisoryState::Ready;
+  lastAdvisory=advisory;
+}
+#ifndef TACTICPOD_BATTERY_SIM
+static void finishBurstAdvisory(uint32_t mv,uint64_t now){
+  if(burstForAdvisory)finishAdvisory(burstGeneration,mv,now);
+}
+#endif
 void begin(){
   if(initialized)return;initialized=true;
 #ifndef TACTICPOD_BATTERY_SIM
@@ -54,22 +84,52 @@ void begin(){
 void inject(uint32_t mv,bool valid){simMv=mv;simValid=valid;}
 void injectUsb(bool present){simUsb=present;}
 #endif
-static void step(bool allow){
+static void step(bool allow,bool allowAdvisory){
   begin();uint64_t now=MonotonicClock::now();
 #ifdef TACTICPOD_BATTERY_SIM
+  if(allowAdvisory && !allow && !policy.s.cell && advisory.state==AdvisoryState::Pending){
+    finishAdvisory(advisoryGeneration,simValid?simMv:0,now);return;
+  }
   if(now<due)return;due=now+1000000;
   if(simValid)policy.feed(simMv,now);else policy.invalidate();
+  if(advisory.state==AdvisoryState::Pending)finishAdvisory(advisoryGeneration,simValid?simMv:0,now);
 #else
   // Poll one state per loop. No analogRead(), busy wait, IRQ or TIMER4 use.
+  if(phase && burstAdvisory && (advisory.state!=AdvisoryState::Pending ||
+     burstGeneration!=advisoryGeneration || usbPresent() || policy.s.cell || (allow && now>=due))){
+    NRF_SAADC->TASKS_STOP=1;releaseAdc();burstCount=0;finishBurstAdvisory(0,now);return;
+  }
   if(phase && now-began>20000){
-    NRF_SAADC->TASKS_STOP=1;releaseAdc();++timeoutCount;burstCount=0;policy.invalidate();due=now+kMeasureIntervalUs;return;
+    NRF_SAADC->TASKS_STOP=1;releaseAdc();burstCount=0;
+    finishBurstAdvisory(0,now);
+    if(!burstAdvisory){++timeoutCount;policy.invalidate();due=now+kMeasureIntervalUs;}
+    return;
   }
   if(!phase){
-    if(burstCount && now-burstStarted>kBurstWindowUs)burstCount=0; // Stalled burst: start over.
-    if(!allow || now<due)return;
-    if(!burstCount){burstStarted=now;burstDue=now+kMeasureIntervalUs;}
-    due=burstDue;
-    if(NRF_SAADC->ENABLE || NRF_SAADC->INTENSET){burstCount=0;policy.invalidate();return;} // Other ADC owner: do not reconfigure.
+    if(burstCount && now-burstStarted>kBurstWindowUs){
+      finishBurstAdvisory(0,now);burstCount=0;
+    }
+    if(!burstCount){
+      if(allow && now>=due)burstAdvisory=false;
+      else if(!allow && allowAdvisory && !policy.s.cell && advisory.state==AdvisoryState::Pending && !usbPresent())
+        burstAdvisory=true;
+      else return;
+      burstStarted=now;
+      burstGeneration=advisoryGeneration;
+      burstForAdvisory=advisory.state==AdvisoryState::Pending;
+      if(!burstAdvisory){burstDue=now+kMeasureIntervalUs;due=burstDue;}
+    }else if(burstAdvisory){
+      if(advisory.state!=AdvisoryState::Pending || burstGeneration!=advisoryGeneration ||
+         usbPresent() || policy.s.cell || (allow && now>=due)){
+        finishBurstAdvisory(0,now);burstCount=0;return;
+      }
+    }else if(!allow || now<due)return;
+    if(!burstAdvisory)due=burstDue;
+    if(NRF_SAADC->ENABLE || NRF_SAADC->INTENSET){
+      burstCount=0;finishBurstAdvisory(0,now);
+      if(!burstAdvisory)policy.invalidate();
+      return;
+    }
     for(unsigned i=0;i<8;++i){NRF_SAADC->CH[i].PSELP=0;NRF_SAADC->CH[i].PSELN=0;}
     NRF_SAADC->RESOLUTION=SAADC_RESOLUTION_VAL_12bit;
     NRF_SAADC->OVERSAMPLE=0;NRF_SAADC->SAMPLERATE=0;
@@ -94,13 +154,28 @@ static void step(bool allow){
   if(phase==3 && NRF_SAADC->EVENTS_END){NRF_SAADC->TASKS_STOP=1;phase=4;return;}
   if(phase==4 && NRF_SAADC->EVENTS_STOPPED){
     uint32_t mv=NRF_SAADC->RESULT.AMOUNT==1?Battery::nominalMillivolts(sample):0;releaseAdc();
-    if(!mv){burstCount=0;policy.invalidate();return;}
+    if(!mv){
+      burstCount=0;finishBurstAdvisory(0,now);
+      if(!burstAdvisory)policy.invalidate();
+      return;
+    }
+    if(burstForAdvisory && (mv<2000 || mv>4400)){
+      finishBurstAdvisory(0,now);burstForAdvisory=false;
+      if(burstAdvisory){burstCount=0;return;}
+    }
+    if(burstAdvisory && (advisory.state!=AdvisoryState::Pending ||
+       burstGeneration!=advisoryGeneration || usbPresent() || policy.s.cell || (allow && now>=due))){
+      finishBurstAdvisory(0,now);burstCount=0;return;
+    }
     burst[burstCount++]=mv;
-    if(burstCount<kBurstSamples){due=now;return;}
+    if(burstCount<kBurstSamples){if(!burstAdvisory)due=now;return;}
     burstCount=0;
     const uint32_t filtered=Battery::trimmedMean(burst,kBurstSamples);
-    if(burst[kBurstSamples-2]-burst[1]>kMaxMiddleSpreadMv){++noisyCount;return;}
-    policy.feed(filtered,now);
+    if(burst[kBurstSamples-2]-burst[1]>kMaxMiddleSpreadMv){
+      finishBurstAdvisory(0,now);if(!burstAdvisory)++noisyCount;return;
+    }
+    if(!burstAdvisory)policy.feed(filtered,now);
+    finishBurstAdvisory(filtered,now);
   }
 #endif
 }
@@ -110,11 +185,12 @@ unsigned idleDelayMs(unsigned requested){
 #endif
   return requested;
 }
-void update(bool allow){
-  step(allow);
+void updateAdvisory(bool allow,bool allowAdvisory){
+  step(allow,allowAdvisory);
   const uint64_t now=MonotonicClock::now();
   gauge.update(policy.trusted(now),policy.s.filteredMv,now,loadActive,usbPresent());
 }
+void update(bool allow){updateAdvisory(allow,false);}
 bool command(const char* line){
   if(!strcmp(line,"BAT MODE USB")){policy.cell(false);gauge.reset();return true;}
   if(!strcmp(line,"BAT MODE CELL")){policy.cell(true);gauge.reset();return true;}
@@ -137,6 +213,8 @@ void capture(Report& r){
   r.usb=usbPresent();r.mv=policy.s.mv;r.filteredMv=policy.s.filteredMv;
   r.estimate=gauge.available(r.trusted);r.percent=gauge.percent();
   r.category=gauge.category(r.trusted);r.chargeInfluenced=r.estimate && gauge.chargeInfluencedEstimate();
+  r.advisory=lastAdvisory;
+  r.advisoryAgeUs=now>=lastAdvisory.sampledUs?now-lastAdvisory.sampledUs:0;
 }
 // Human-readable report, one short line per call (USB CDC TX FIFO is only 256 bytes).
 // No line here may start with "BAT ": TacticPod Lab ends a BAT request at the first such line
@@ -147,6 +225,9 @@ unsigned formatLine(const Report& r,unsigned index,char* dst,unsigned capacity){
   auto volts=[&](bool available,uint32_t mv){
     if(!available){text("n/a");return;}
     const uint32_t c=(mv+5)/10;char b[8]={char('0'+c/100%10),'.',char('0'+c/10%10),char('0'+c%10),' ','V',0};text(b);
+  };
+  auto number=[&](uint64_t value){
+    char b[21];unsigned i=20;b[i]=0;do{b[--i]=char('0'+value%10);value/=10;}while(value);text(b+i);
   };
   switch(index){
     case 0:text("Battery status");break;
@@ -164,6 +245,14 @@ unsigned formatLine(const Report& r,unsigned index,char* dst,unsigned capacity){
     case 6:text("Measurement: ");text(r.trusted?"TRUSTED (software policy)":"UNTRUSTED");break;
     case 7:text("Charging: UNKNOWN (no charge-status signal available)");break;
     case 8:text("Low-voltage protection: ");text(r.trusted?"ARMED":"NOT ARMED");break;
+    case 9:
+      text("Advisory: ");
+      if(r.advisory.state==AdvisoryState::Ready){
+        volts(true,r.advisory.nominalMv);
+        text(" (nominal, untrusted, historical, age ");number(r.advisoryAgeUs/1000000);
+        text(" s; not protection)");
+      }else text(r.advisory.state==AdvisoryState::Failed?"FAILED":"UNAVAILABLE");
+      break;
     default:return 0;
   }
   if(used+1<capacity)dst[used++]='\n';

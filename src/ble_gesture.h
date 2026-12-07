@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 
-// Idle double-tap classifier, integrated only in the opt-in BLE build.
+// Idle tap classifier, shared by reusable builds; double-tap activates opt-in BLE.
 // It runs beside PhysicalButton and never replaces it;
 // the existing 3 s hold (Start) and the recording tap + hold (Stop) are untouched.
 //
@@ -11,7 +11,7 @@
 // seen by 50 ms polling, and deliberate ~100 ms taps are reliable. Shorter taps may be missed.
 // The 40 ms debounce applies to release/chatter: the line must stay HIGH for kDebounceMs.
 namespace BleGesture {
-enum class Event : uint8_t { None, DoubleTap };
+enum class Event : uint8_t { None, SingleTap, DoubleTap };
 
 constexpr uint32_t kDebounceMs = 40;
 constexpr uint32_t kSecondSampleMs = 8;  // 10 ms poll minus RTOS tick rounding.
@@ -64,6 +64,7 @@ class Classifier {
           state = uint32_t(pressStart - gapStart) <= kWindowMs ? State::SecondDown : State::FirstDown;
         } else if (phase == Phase::Up && uint32_t(now - gapStart) > kWindowMs) {
           state = State::Idle;
+          return Event::SingleTap;
         }
         break;
       case State::SecondDown:

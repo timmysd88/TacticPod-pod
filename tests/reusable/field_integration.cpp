@@ -12,9 +12,33 @@ unsigned eventCount(FieldTrace::Kind kind) {
 }
 void runMs(unsigned ms) {const uint32_t at=millis();while(uint32_t(millis()-at)<ms)cycle();}
 bool green(){return mockPinLevels[LED_GREEN]==LOW && mockPinLevels[LED_RED]!=LOW;}
+bool yellow(){return mockPinLevels[LED_GREEN]==LOW && mockPinLevels[LED_RED]==LOW && mockPinLevels[LED_BLUE]==HIGH;}
 bool watchPreparationWake=false,preparationWakeGreen=false;
 void preparationWakeLed(){
   if(watchPreparationWake)preparationWakeGreen=green();
+}
+extern "C" unsigned batteryFieldCase(unsigned c) {
+  Serial.connected=true;setup();startupPending=false;waitIdle();
+  BatteryRuntime::inject(4000,c!=2);
+  Serial.connected=false;runMs(3500);
+  if(!standbyPolicy.inStandby())return 1;
+  const unsigned wakes=reusableReceiver.wakes, programs=SPI.programs,
+    releases=SPI.releases, imuBegins=mockImuBegins;
+  advanceUs(30000000);cycle();
+  const auto before=BatteryRuntime::monitor().s;
+  mockButtonLow=true;runMs(150);mockButtonLow=false;
+  if(c==3){runMs(100);BatteryRuntime::injectUsb(true);}
+  runMs(800);
+  if(c==0 || c==1){
+    if(!yellow() || !standbyPolicy.inStandby())return 2;
+    if(reusableReceiver.wakes!=wakes || SPI.programs!=programs ||
+       SPI.releases!=releases || mockImuBegins!=imuBegins)return 3;
+    if(BatteryRuntime::monitor().s.samples!=before.samples || BatteryRuntime::monitor().s.cell ||
+       BatteryRuntime::monitor().s.calibrated)return 4;
+    if(c==1){BatteryRuntime::injectUsb(true);runMs(100);if(yellow())return 5;}
+    else {runMs(3000);if(yellow() || !standbyPolicy.inStandby())return 6;}
+  }else if(yellow() || mockPinLevels[LED_RED]==LOW || mockPinLevels[LED_GREEN]==LOW)return 7;
+  return 0;
 }
 extern "C" unsigned fieldCase(unsigned c) {
   using namespace TcbDetail;

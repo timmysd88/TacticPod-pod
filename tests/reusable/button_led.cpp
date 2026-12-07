@@ -1,11 +1,77 @@
+#define TACTICPOD_REUSABLE 1
+#define TACTICPOD_TCB3_FLASH_ENABLED 1
 #include "../../src/physical_button.h"
 #include "../../src/status_led.h"
+#include "../../src/battery_indicator.h"
 
 using PhysicalButton::Action;
 using StatusLed::Color;
 using StatusLed::Event;
 
+static int batteryIndicatorTests() {
+  using namespace BatteryIndicator;
+  using Action=BatteryIndicator::Action;
+  using BatteryRuntime::AdvisorySample;
+  using BatteryRuntime::AdvisoryState;
+  if(classify(4021)!=Band::Green || classify(4020)!=Band::Green ||
+     classify(4019)!=Band::Yellow || classify(3841)!=Band::Yellow ||
+     classify(3840)!=Band::Yellow || classify(3839)!=Band::Red ||
+     classify(0)!=Band::Unknown || classify(1999)!=Band::Unknown ||
+     classify(4401)!=Band::Unknown)return 101;
+  AdvisorySample sample;
+  Controller c;
+  c.update(0,0,false,true,false,false,sample);
+  if(c.remaining(29999)!=1 || c.update(29999,29999000,false,true,false,true,sample)!=Action::None)return 102;
+  if(c.update(30000,30000000,false,true,false,true,sample)!=Action::Request)return 103;
+  sample.state=AdvisoryState::Ready;sample.nominalMv=3900;sample.sampledUs=30001000;
+  c.update(30001,30001000,false,true,false,false,sample);
+  if(c.color()!=Band::Yellow || c.current()!=State::Showing)return 104;
+  c.update(33000,33000000,false,true,false,false,sample);
+  if(c.color()!=Band::Yellow)return 105;
+  if(c.update(33001,33001000,false,true,false,false,sample)!=Action::Cancel || c.color()!=Band::Unknown)return 106;
+  if(c.update(34000,34000000,false,true,false,true,sample)!=Action::Request)return 107;
+  sample.sampledUs=30000000;
+  if(c.update(34001,34001000,false,true,false,false,sample)!=Action::Cancel || c.rejected()!=Reason::Stale)return 108;
+  sample.state=AdvisoryState::Pending;
+  if(c.update(35000,35000000,false,true,false,true,sample)!=Action::Request)return 109;
+  if(c.update(36499,36499000,false,true,false,false,sample)!=Action::None ||
+     c.update(36500,36500000,false,true,false,false,sample)!=Action::Cancel ||
+     c.rejected()!=Reason::Timeout)return 110;
+  if(c.update(37000,37000000,false,true,false,true,sample)!=Action::Request ||
+     c.update(37001,37001000,true,true,false,false,sample)!=Action::Cancel)return 111;
+  c.update(38000,38000000,false,true,false,false,sample);
+  if(c.remaining(67999)!=1 || c.remaining(68000)!=0)return 112;
+  c.update(67999,67999000,true,true,false,false,sample);
+  c.update(68000,68000000,false,true,false,false,sample);
+  if(c.remaining(97999)!=1 || c.remaining(98000)!=0)return 113;
+  if(c.update(98000,98000000,false,true,false,true,sample)!=Action::Request)return 114;
+  sample.state=AdvisoryState::Ready;sample.nominalMv=4020;sample.sampledUs=98001000;
+  c.update(98001,98001000,false,true,false,false,sample);
+  if(c.color()!=Band::Green || c.update(98002,98002000,false,false,false,false,sample)!=Action::Cancel)return 115;
+  if(c.update(98003,98003000,false,true,false,true,sample)!=Action::Request ||
+     c.update(98004,98004000,false,true,true,false,sample)!=Action::Cancel)return 116;
+  Controller wrap;
+  const uint32_t start=0xfffff000u;
+  wrap.update(start,0,false,true,false,false,sample);
+  if(wrap.update(start+30000,30000000,false,true,false,true,sample)!=Action::Request)return 117;
+  sample.state=AdvisoryState::Ready;sample.nominalMv=3839;sample.sampledUs=30001000;
+  wrap.update(start+30001,30001000,false,true,false,false,sample);
+  if(wrap.color()!=Band::Red || wrap.update(start+33001,33001000,false,true,false,false,sample)!=Action::Cancel)return 118;
+  Controller usbBoot;
+  usbBoot.update(10,10000,true,true,false,false,sample);
+  usbBoot.update(100,100000,false,true,false,false,sample);
+  if(usbBoot.remaining(30099)!=1)return 119;
+  Controller late;
+  late.update(0,0,false,true,false,false,sample);
+  late.update(30000,30000000,false,true,false,true,sample);
+  sample.state=AdvisoryState::Ready;sample.nominalMv=4020;sample.sampledUs=31499000;
+  if(late.update(31500,31500000,false,true,false,false,sample)!=Action::Cancel ||
+     late.rejected()!=Reason::Timeout || late.color()!=Band::Unknown)return 120;
+  return 0;
+}
+
 int main() {
+  if(int result=batteryIndicatorTests())return result;
   {
     PhysicalButton::StateMachine button;
     if (button.update(false, 0, false, false) != Action::None) return 1;

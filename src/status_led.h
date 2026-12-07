@@ -2,8 +2,7 @@
 #include <stdint.h>
 
 // Independent blue/green/red LED patterns. The XIAO nRF52840 Sense has a physical RGB
-// LED (red P0.26, blue P0.06, green P0.30; active LOW); this scheduler only picks
-// ONE colour at a time, so Orange (red+green) is no longer produced.
+// LED (red P0.26, blue P0.06, green P0.30; active LOW).
 //
 //   Idle / standby / low power   all OFF, no heartbeat
 //   Power on (startup succeeded) 3 x BLUE, 150 ms on / 150 ms off, once
@@ -13,9 +12,10 @@
 //   Recorder fault (existing)    3 x RED repeating every 2 s
 //
 // There is deliberately no power-off pattern: the firmware has no controlled power-off,
-// and a physical disconnect cannot be signalled. Battery state is never shown on the LED.
+// and a physical disconnect cannot be signalled. The separate advisory battery overlay
+// may select yellow (red and green together) when no higher-priority owner is active.
 namespace StatusLed {
-enum class Color : uint8_t { Off, Blue, Green, Red };
+enum class Color : uint8_t { Off, Blue, Green, Red, Yellow };
 enum class Event : uint8_t { None, PowerOn, StartFailed };
 
 constexpr uint32_t kPowerOnOnMs = 150, kPowerOnOffMs = 150, kPowerOnFlashes = 3;
