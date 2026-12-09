@@ -862,10 +862,11 @@ void setup() {
 void loop() {
 #if TACTICPOD_BLE
   if (BleRuntime::active()) {
+    GpsReceiver::updatePassive(); // Complete any already-started passive UART observation.
     updateFieldControls();
     BatteryRuntime::update(BatteryRuntime::monitor().s.cell);
     delay(BatteryRuntime::idleDelayMs(BleRuntime::downloading() ? 1 : 10));
-    return; // No USB commands, IMU/GPS service, recorder updates or flash access in BLE mode.
+    return; // No USB commands, IMU sampling, recorder updates or flash access in BLE mode.
   }
 #endif
   (void)MonotonicClock::now(); // Boot clock continues while all recorders are idle.

@@ -42,9 +42,29 @@ bool warmBleCache(){
   return manifestCache==ManifestCache::Ready;
 }
 
+extern "C" unsigned bleDuringPassiveCase(){
+  Serial.connected=true;setup();waitIdle();
+  GpsReceiver::prepareRecording();
+  for(const uint32_t at=millis();(!GpsProfile::currentVerified() || GpsReceiver::busy()) &&
+      uint32_t(millis()-at)<45000;)cycle();
+  if(!GpsProfile::currentVerified() || GpsReceiver::busy() || suspended)return 1;
+  runMs(200);
+  const unsigned writes=Serial1.writeCalls,rawWrites=mockUarte.rawWriteCalls,wakes=reusableReceiver.wakes;
+  mockButtonLow=true;runMs(120);mockButtonLow=false;runMs(150);
+  mockButtonLow=true;runMs(120);mockButtonLow=false;runMs(100);
+  if(!BleRuntime::active() || !fieldBle.entrySafe || !standbyObserver.active())return 2;
+  runMs(2500);
+  if(standbyObserver.active() || standbyObserver.faulted() || mockUarte.ENABLE ||
+     GpsPower::controller().state!=GpsPower::State::NoOutput ||
+     Serial1.writeCalls!=writes+1 || mockUarte.rawWriteCalls!=rawWrites ||
+     reusableReceiver.wakes!=wakes || mockGpsLowParks)return 3;
+  fieldBle.link=true;runMs(20);fieldBle.link=false;runMs(30);
+  return !fieldBle.resets || SPI.programs || SPI.erases || SPI.violations?4:0;
+}
+
 extern "C" unsigned usbDeferredBleCase(){
   BatteryRuntime::injectUsb(true);reusableReceiver.sleeping=true;
-  Serial.connected=true;setup();waitIdle();runMs(5000);
+  Serial.connected=true;setup();waitIdle();runMs(8000);
   if(!suspended || Serial1.beginCalls || Serial1.writeCalls || !warmBleCache())return 1;
   mockButtonLow=true;runMs(120);mockButtonLow=false;runMs(150);
   mockButtonLow=true;runMs(120);mockButtonLow=false;runMs(100);

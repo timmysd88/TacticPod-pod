@@ -4,11 +4,14 @@
 #include "gps_config.h"
 #include "gps_power.h"
 
-// Boot owns UARTE0 before Serial1.begin(). No BSP shutdown or wake bytes.
+// Passive work owns UARTE0 before Serial1.begin() or after Serial1.end().
 namespace GpsBoot {
 class Controller {
  public:
-  enum class Phase : uint8_t { Listen, VersionTx, VersionWait, SleepTx, Finish, Done, Fault };
+  enum class Phase : uint8_t { Listen, VersionTx, VersionWait, SleepTx, ObserveFlush,
+    Observe, ObserveEnd, Finish, Done, Fault };
+  static constexpr uint32_t kWindowMs=1400, kBootDeadlineMs=6200;
+  static constexpr uint32_t kDiscardMs=300, kObserveMs=1500, kObserveDeadlineMs=3500;
   Phase phase=Phase::Done;
   uint32_t rxBytes=0, completedAt=0;
   unsigned polls=0, sleeps=0;
@@ -17,8 +20,21 @@ class Controller {
   const char* status() const {return reason;}
   void begin(uint8_t* buffer,TinyGPSPlus& validator,uint32_t now) {
     data=buffer;nmea=&validator;*nmea=TinyGPSPlus();GpsConfig::resetParser();
-    phase=Phase::Listen;started=windowAt=now;window=0;awake=false;slept=false;
+    phase=Phase::Listen;started=windowAt=now;window=0;awake=false;
+    observed=false;observationComplete=false;observationBytes=0;rxError=uartError=false;
     rxBytes=completedAt=polls=sleeps=0;reason="boot passive RX; power unmeasured";
+    startHardware(now);
+  }
+  void observe(uint8_t* buffer,TinyGPSPlus& validator,uint32_t now) {
+    data=buffer;nmea=&validator;*nmea=TinyGPSPlus();GpsConfig::resetParser();
+    phase=Phase::ObserveFlush;started=at=observeStarted=now;window=0;awake=false;
+    observed=false;observationComplete=false;observationBytes=0;rxError=uartError=false;
+    rxBytes=completedAt=polls=sleeps=0;reason="standby requested; passive observation pending";
+    GpsPower::controller().requested();
+    startHardware(now);
+  }
+ private:
+  void startHardware(uint32_t now) {
     digitalWrite(PIN_SERIAL1_TX,HIGH);pinMode(PIN_SERIAL1_TX,OUTPUT);
     pinMode(PIN_SERIAL1_RX,INPUT);
     NVIC_DisableIRQ(UARTE0_UART0_IRQn);
@@ -28,10 +44,11 @@ class Controller {
     NRF_UARTE0->ENABLE=UARTE_ENABLE_ENABLE_Enabled;
     startRx(now);
   }
+ public:
   void cancel(uint32_t now) {if(active())finish("boot preempted; power unmeasured",now);}
   void onFrame(uint8_t cls,uint8_t id,const uint8_t* p,size_t n,uint32_t now) {
     if(phase!=Phase::VersionWait || uint32_t(now-at)>=650 ||
-       uint32_t(now-started)>=4800 || cls!=10 || id!=4)return;
+       uint32_t(now-started)>=kBootDeadlineMs || cls!=10 || id!=4)return;
     // Identify the supported firmware/protocol family, not the module silkscreen.
     bool protocol=false;
     const char expected[]="PROTVER=34.10";
@@ -47,10 +64,14 @@ class Controller {
   }
   void update(uint32_t now) {
     if(!active())return;
-    if(phase!=Phase::Finish && uint32_t(now-started)>=4800)
+    if(phase<=Phase::SleepTx && uint32_t(now-started)>=kBootDeadlineMs)
       finish("boot deadline; power unmeasured",now);
+    if(phase>=Phase::ObserveFlush && phase<=Phase::ObserveEnd &&
+       uint32_t(now-observeStarted)>=kObserveDeadlineMs)
+      finish("passive observation deadline; power unmeasured",now);
     if(phase==Phase::Finish && uint32_t(now-finishAt)>=200){
-      phase=Phase::Fault;reason="boot UART shutdown timeout; reset required; power unmeasured";
+      phase=Phase::Fault;reason="passive UART shutdown timeout; reset required; power unmeasured";
+      GpsPower::controller().uartFault(reason);
       completedAt=now;return; // Keep DMA storage owned; never disable unacknowledged DMA.
     }
     serviceRx(now);
@@ -62,7 +83,9 @@ class Controller {
         NVIC_ClearPendingIRQ(UARTE0_UART0_IRQn);
         digitalWrite(PIN_SERIAL1_TX,HIGH);pinMode(PIN_SERIAL1_TX,OUTPUT);
         GpsConfig::resetParser();phase=Phase::Done;completedAt=now;
-        if(slept)GpsPower::controller().asleep();
+        if(uartError)GpsPower::controller().uartFault(reason);
+        else if(observationComplete && observed)GpsPower::controller().continued();
+        else if(observationComplete && !observationBytes && !rxError)GpsPower::controller().noOutput();
         else GpsPower::controller().defer(reason);
       }
       return;
@@ -74,18 +97,33 @@ class Controller {
         NRF_UARTE0->PSEL.TXD=43; // UART idle HIGH takes over the preloaded HIGH latch.
         send(8,now);phase=Phase::VersionTx;++polls;
         reason="boot awake RX; identifying before standby";
-      }else if(!awake && uint32_t(now-windowAt)>=1400){
-        if(window==2)finish("boot silent/unidentified; power unmeasured",now);
+      }else if(!awake && uint32_t(now-windowAt)>=kWindowMs){
+        if(window==3)finish("boot silent/unidentified; power unmeasured",now);
         else if(rx==Rx::Receiving)stopRx(now);
       }
     }else if(phase==Phase::VersionTx || phase==Phase::SleepTx){
       if(NRF_UARTE0->EVENTS_ENDTX && NRF_UARTE0->TXD.AMOUNT==txSize){
         if(phase==Phase::SleepTx){
-          slept=true;finish("boot standby requested; current unmeasured",now);
+          GpsPower::controller().requested();
+          digitalWrite(PIN_SERIAL1_TX,HIGH);
+          NRF_UARTE0->PSEL.TXD=0xffffffffUL;
+          phase=Phase::ObserveFlush;at=observeStarted=now;
+          reason="standby requested; passive observation pending";
         }else{phase=Phase::VersionWait;at=now;}
-      }else if(uint32_t(now-at)>=50)finish("boot TX incomplete; power unmeasured",now);
+      }else if(uint32_t(now-at)>=50)faultFinish("boot TX incomplete; power unmeasured",now);
     }else if(phase==Phase::VersionWait && uint32_t(now-at)>=650)
       finish("boot MON-VER timeout; power unmeasured",now);
+    else if(phase==Phase::ObserveFlush && uint32_t(now-at)>=kDiscardMs && rx==Rx::Receiving)
+      stopRx(now);
+    else if(phase==Phase::Observe && (observed || uint32_t(now-at)>=kObserveMs)){
+      phase=Phase::ObserveEnd;
+      if(rx==Rx::Starting || rx==Rx::Receiving)stopRx(now);
+    }else if(phase==Phase::ObserveEnd && rx==Rx::Off){
+      observationComplete=true;
+      finish(observed?"continued valid output after standby request; physical power unknown":
+             !observationBytes && !rxError?"no output observed after standby request; physical power unknown":
+             "passive observation inconclusive; physical power unknown",now);
+    }
   }
  private:
   enum class Rx : uint8_t { Starting, Receiving, Stopping, Drain, Flushing, BaudStop, Off };
@@ -94,11 +132,13 @@ class Controller {
   TinyGPSPlus* nmea=nullptr;
   uint8_t tx[24]{};
   unsigned window=0,txSize=0,count=0,cursor=0;
-  uint32_t started=0,windowAt=0,at=0,rxAt=0,lastRxAt=0,finishAt=0;
-  bool awake=false,slept=false,rxSeen=false,flushed=false;
+  uint32_t started=0,windowAt=0,at=0,rxAt=0,lastRxAt=0,finishAt=0,observeStarted=0;
+  bool awake=false,rxSeen=false,flushed=false;
+  bool observed=false,observationComplete=false,rxError=false,uartError=false;
+  uint32_t observationBytes=0;
   const char* reason="boot not started";
   uint32_t baudRegister() const {
-    return window==1?UARTE_BAUDRATE_BAUDRATE_Baud9600:UARTE_BAUDRATE_BAUDRATE_Baud38400;
+    return window%2?UARTE_BAUDRATE_BAUDRATE_Baud9600:UARTE_BAUDRATE_BAUDRATE_Baud38400;
   }
   void send(unsigned size,uint32_t now) {
     txSize=size;at=now;NRF_UARTE0->EVENTS_ENDTX=0;
@@ -125,6 +165,9 @@ class Controller {
     NRF_UARTE0->EVENTS_TXSTOPPED=0;NRF_UARTE0->TASKS_STOPTX=1;
     if(rx==Rx::Starting || rx==Rx::Receiving)stopRx(now);
   }
+  void faultFinish(const char* why,uint32_t now) {
+    uartError=true;finish(why,now);
+  }
   void drain(bool isFlushed) {
     count=NRF_UARTE0->EVENTS_ENDRX?NRF_UARTE0->RXD.AMOUNT:0;
     cursor=0;flushed=isFlushed;rx=Rx::Drain;
@@ -134,10 +177,11 @@ class Controller {
     switch(rx){
       case Rx::Starting:
         if(NRF_UARTE0->EVENTS_RXSTARTED)rx=Rx::Receiving;
-        else if(uint32_t(now-rxAt)>=100)finish("boot RX start timeout; power unmeasured",now);
+        else if(uint32_t(now-rxAt)>=100)faultFinish("passive UART RX start timeout; power unmeasured",now);
         break;
       case Rx::Receiving:
         if(NRF_UARTE0->EVENTS_ERROR){
+          if(phase==Phase::Observe || phase==Phase::ObserveEnd)rxError=true;
           NRF_UARTE0->ERRORSRC=NRF_UARTE0->ERRORSRC;NRF_UARTE0->EVENTS_ERROR=0;
           *nmea=TinyGPSPlus();GpsConfig::resetParser();
         }
@@ -150,14 +194,19 @@ class Controller {
         break;
       case Rx::Stopping:
         if(NRF_UARTE0->EVENTS_RXTO)drain(false);
-        else if(uint32_t(now-rxAt)>=100)finish("boot RX stop timeout; power unmeasured",now);
+        else if(uint32_t(now-rxAt)>=100)faultFinish("passive UART RX stop timeout; power unmeasured",now);
         break;
       case Rx::Drain:
-        if(count>1024){finish("boot RX DMA length invalid; power unmeasured",now);count=0;}
+        if(count>1024){faultFinish("passive UART RX DMA length invalid; power unmeasured",now);count=0;}
         if(phase==Phase::Finish)cursor=count;
         for(unsigned budget=0;budget<64 && cursor<count;++budget){
           const uint8_t v=data[cursor++];++rxBytes;
-          if(!GpsConfig::consume(v) && nmea->encode(char(v)) && nmea->time.isUpdated())awake=true;
+          if(phase==Phase::ObserveFlush)continue;
+          if(phase==Phase::Observe || phase==Phase::ObserveEnd)++observationBytes;
+          if(!GpsConfig::consume(v) && nmea->encode(char(v)) && nmea->time.isUpdated()){
+            if(phase==Phase::Observe || phase==Phase::ObserveEnd)observed=true;
+            else if(phase==Phase::Listen){awake=true;GpsPower::controller().awake();}
+          }
         }
         if(cursor<count)return;
         if(!flushed){
@@ -168,7 +217,12 @@ class Controller {
         }else{
           rx=Rx::Off;
           if(phase!=Phase::Finish){
-            if(phase==Phase::Listen && !awake && uint32_t(now-windowAt)>=1400 && window<2){
+            if(phase==Phase::ObserveEnd)return;
+            if(phase==Phase::ObserveFlush && uint32_t(now-at)>=kDiscardMs){
+              *nmea=TinyGPSPlus();GpsConfig::resetParser();
+              phase=Phase::Observe;at=now;
+            }
+            if(phase==Phase::Listen && !awake && uint32_t(now-windowAt)>=kWindowMs && window<3){
               rx=Rx::BaudStop;rxAt=now;NRF_UARTE0->EVENTS_TXSTOPPED=0;
               NRF_UARTE0->TASKS_STOPTX=1;return;
             }
@@ -178,7 +232,7 @@ class Controller {
         break;
       case Rx::Flushing:
         if(NRF_UARTE0->EVENTS_ENDRX)drain(true);
-        else if(uint32_t(now-rxAt)>=100)finish("boot RX flush timeout; power unmeasured",now);
+        else if(uint32_t(now-rxAt)>=100)faultFinish("passive UART RX flush timeout; power unmeasured",now);
         break;
       case Rx::BaudStop:
         if(NRF_UARTE0->EVENTS_TXSTOPPED){
@@ -189,7 +243,7 @@ class Controller {
             NRF_UARTE0->ENABLE=UARTE_ENABLE_ENABLE_Enabled;
             *nmea=TinyGPSPlus();GpsConfig::resetParser();startRx(now);
           }
-        }else if(uint32_t(now-rxAt)>=100)finish("boot baud TX stop timeout; power unmeasured",now);
+        }else if(uint32_t(now-rxAt)>=100)faultFinish("passive UART baud TX stop timeout; power unmeasured",now);
         break;
       case Rx::Off:break;
     }

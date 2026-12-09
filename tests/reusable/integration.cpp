@@ -12,7 +12,7 @@ void reusableObservation(const uint8_t*,unsigned);
 // Recorder tests now receive real UBX replies from the independent receiver
 // transaction model. No production GPS readiness check is bypassed.
 struct PowerReceiver : ProfileModel::Receiver {
-  bool sleeping=false,factoryWake=false,missing=false,rejectBaud=false;
+  bool sleeping=false,factoryWake=false,missing=false,rejectBaud=false,ignorePmreq=false,badAfterPmreq=false;
   bool bootOutput=true,bootBadChecksum=false,bootSilentVersion=false,bootBadProtocol=false;
   bool bootOtherSentence=false;
   uint32_t autonomousAt=0,lastBootOutput=0;
@@ -45,10 +45,11 @@ struct PowerReceiver : ProfileModel::Receiver {
       }else if(n==24 && p[2]==2 && p[3]==0x41){
         uint8_t expected[24];GpsPower::sleepPacket(expected);
         if(memcmp(p,expected,24))++invalid;
-        ++sleeps;sleeping=true;
+        ++sleeps;if(!ignorePmreq)sleeping=true;
+        if(badAfterPmreq)bootBadChecksum=true;
       }else if(n!=8 || p[2]!=10 || p[3]!=4)++invalid;
     }
-    if(!boot.active() || sleeping || missing || !bootOutput || !matched ||
+    if(!passiveActive() || sleeping || missing || !bootOutput || !matched ||
        millis()<autonomousAt || uint32_t(millis()-lastBootOutput)<500)return;
     prepareRateNmea(false,millis(),false,false,!bootBadChecksum);
     if(bootOtherSentence)prepareNmea("",true);
@@ -63,7 +64,9 @@ struct PowerReceiver : ProfileModel::Receiver {
       uint8_t a=0,b=0;for(unsigned i=2;i<22;++i){a+=p[i];b+=a;}
       if(p[4]!=16 || p[5] || p[6] || p[7] || p[8] || p[9] ||
          read(p+10,4) || read(p+14,4)!=6 || read(p+18,4)!=8 || a!=p[22] || b!=p[23])++invalid;
-      ++handled;++sleeps;sleeping=true;return;
+      ++handled;++sleeps;if(!ignorePmreq)sleeping=true;
+      if(badAfterPmreq)bootBadChecksum=true;
+      return;
     }
     if((n==1 || n==2) && p[0]==0xff && (n==1 || p[1]==0xff)){
       ++handled;++wakes;

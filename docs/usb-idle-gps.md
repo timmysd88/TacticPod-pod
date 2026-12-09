@@ -1,9 +1,10 @@
 # USB idle GPS power policy
 
-Base: merged main `5589217` (firmware PRs #27 and #28). Applies only to
+The original policy below was based on merged main `5589217` (firmware PRs
+#27 and #28). The passive-observation follow-up starts from `d9bbcd5`. Applies only to
 `tacticpod_reusable_usb` and `tacticpod_reusable_ble`; engineering/test profiles
-retain their existing GPS startup behaviour. No pod has been flashed by this
-workflow; the user flashed the initial PR #29 revision for physical testing.
+retain their existing GPS startup behaviour. No pod has been flashed by the passive-observation workflow; the user flashed
+the initial PR #29 revision for physical testing.
 
 ## Root cause and trace
 
@@ -86,8 +87,8 @@ that starts autonomously when its own supply is restored.
 Reusable battery **and** USB boot now run one cooperative state machine:
 
 1. Before `Serial1.begin()`, preload TX HIGH and park it as GPIO. UARTE0 owns
-   **RX only**, with TX disconnected. Observe at 38400, 9600, then 38400, with
-   1400 ms windows. Changing MCU receive baud does not transmit to GPS.
+   **RX only**, with TX disconnected. Observe at 38400, 9600, 38400, then 9600,
+   with 1400 ms windows. Changing MCU receive baud does not transmit to GPS.
 2. Reuse RAW's static buffer and fresh TinyGPSPlus validator; checksum-valid
    RMC/GGA output establishes recent awake communication without requiring a fix.
    Empty/unknown sentence types cannot authorize transmission.
@@ -102,20 +103,22 @@ Reusable battery **and** USB boot now run one cooperative state machine:
    packet, shared with post-recording suspension: indefinite software standby,
    backup|force flags and UART RX wake source. No baud VALSET, satellite-fix
    wait, recording-profile configuration, persistent write or receiver reset.
-5. Verify fresh ENDTX and exact DMA AMOUNT; then cooperatively acknowledge
-   RXTO, flush/drain the FIFO, and acknowledge TXSTOPPED before disabling UARTE
-   and releasing its pins. TX's GPIO latch remains HIGH throughout handover.
+5. Verify fresh ENDTX and exact DMA AMOUNT, park TX HIGH and disconnect it.
+   Discard at least 300 ms of residual data, flush the receiver FIFO and observe
+   RX for up to 1500 ms. Cooperatively acknowledge RXTO, flush/drain the FIFO,
+   and acknowledge TXSTOPPED before disabling UARTE and releasing its pins.
    `Serial1` was never begun, so automatic boot never calls `Serial1.end()`.
-6. Stop boot work permanently. Successfully transmitted PMREQ means **standby
-   requested; current unmeasured**, not an assumed ACK or measured sleep.
+6. Stop boot work permanently. No output, continued valid output and inconclusive
+   invalid bytes are distinct observations, not proof of receiver power state.
 
 MON-VER response timeout is 650 ms; each TX has a 50 ms completion bound.
-RX start/stop/flush handshakes have 100 ms guards. At 4800 ms elapsed, stop
-further identification/transmission and begin cleanup; cleanup has a 200 ms
-deadline. These are cooperative deadlines: service must continue, and existing
+RX start/stop/flush handshakes have 100 ms guards. At 6200 ms elapsed, stop
+further identification/transmission. Passive post-request work has a separate
+3500 ms bound, and cleanup has a 200 ms deadline. These are cooperative
+deadlines: service must continue, and existing
 blocking setup/framework operations or a stalled main loop can exceed wall-clock
-targets. The aim is suspension within five seconds when receiver output,
-identity and hardware handshakes permit it, not a manufacturer timing guarantee.
+targets. The extra receive window increases one-time boot energy and delays idle
+and BLE admission; it does not guarantee discovery of late or silent receivers.
 
 Silence, missing/unresponsive GPS, invalid output, unsupported identity/protocol,
 unexpected baud or startup outside the observation windows remain explicitly
@@ -135,8 +138,41 @@ available. Boot is UART-only and is not a READ export conflict.
 
 Cached `GPS STATUS` includes boot outcome, received-byte count, MON-VER polls and
 PMREQ requests without additional GPS UART traffic. Existing GPS-busy interlocks
-apply while the boot owner drains (including standby/BLE entry); BLE gestures,
-runtime, transport, LIST/GET and reset lifecycle are unchanged.
+apply while the boot owner drains. A normal post-recording suspension also starts
+one passive RX-only observation after `Serial1.end()`. BLE entry can occur during
+that observation; the BLE loop services its bounded UART cleanup without starting
+GPS or interfering with flash ownership.
+
+### Post-request diagnostics and later wake
+
+The power line distinguishes active output, request pending, no output observed,
+continued valid output, unknown and UART fault. Completed observations are marked
+historical: a receiver can wake independently after observation has stopped.
+Silence is not a sleep confirmation, and continued output after the discard
+interval is evidence of output, not proof of why standby was not maintained.
+No blind PMREQ retry, periodic receiver wake or continuous RX monitoring is added.
+If cleanup cannot acknowledge DMA shutdown, ownership stays quarantined and
+recording/receiver diagnostics fail closed; USB READ remains available.
+
+The owner reported that the breakout LED went out after recording stopped and
+later illuminated again during uninterrupted USB charging. This is compatible
+with a subsequent wake but does not establish receiver current or its cause.
+The unchanged PMREQ encodes duration zero, backup|force and UART RX as the sole
+configured wake source; either RX edge can wake the receiver. After suspension
+the firmware preloads and parks its TX GPIO HIGH. The reviewed automatic paths
+for USB insertion/removal, cached Lab status polling, battery ADC sampling and
+periodic audits do not transmit or deliberately resume the suspended GPS.
+Recording preparation and explicit UART diagnostics deliberately wake it; a
+failed PMREQ transmission invokes existing bounded wake recovery. BLE exit resets
+the MCU and reruns passive boot. An MCU reset, line glitch, receiver reset,
+receiver supply disturbance or breakout LED circuitry remains an electrical
+hypothesis requiring measurement, not an identified software cause.
+
+The bounded raw-UARTE cleanup cannot simply replace `Serial1.end()`: Serial1's
+BSP maintains its own interrupt, ring-buffer and semaphore state. Normal suspend
+and deliberate baud changes therefore retain the existing unbounded BSP stop;
+the raw controller is used only after that driver releases ownership, or before
+Serial1 starts at boot.
 
 Primary register/protocol evidence: [nRF52840 UARTE product specification](https://infocenter.nordicsemi.com/topic/ps_nrf52840/uarte.html)
 (RXTO/ENDRX ordering, FIFO flushing and pin selection), installed BSP
@@ -166,7 +202,7 @@ Include both qualified XTX and Winbond flash where hardware is available.
    status, with unchanged measured sleep current. Repeat resets and cable cycles.
    Completely power-cycle on battery and on USB: record autonomous GPS output,
    one supported MON-VER exchange followed by PMREQ, and measured stable sleep.
-   Aim for <=5 s from boot; record first-service/receiver-start times if exceeded.
+   Record first-service, receiver-start, request and passive-observation times.
 5. Exercise DEVICE INFO, menu, BAT STATUS, TCB/RECORD STATUS, GPS STATUS/ON/OFF,
    FACTORY DIAG, DIAG ID and repeated/interrupted/replugged downloads. GPS must
    remain suspended; CRC-validate the decoded exports and compare historical
@@ -186,6 +222,13 @@ Include both qualified XTX and Winbond flash where hardware is available.
    disconnected as required by the existing command.
 10. Verify BLE double-tap/connect/LIST/GET/cancel/disconnect and subsequent button
     recording, battery low-voltage protections, reset-to-bootloader and DFU.
+11. After recording/stop on USB, capture GPS VCC/V_IO current, both UART lines
+    and MCU reset continuously for long enough to reproduce the reported LED
+    reillumination. Correlate any edge, reset or supply disturbance with receiver
+    current, receiver TX and the breakout LED. Repeat with wall charger and PC,
+    with Lab polling both enabled and disabled, and compare separately authorized
+    50 mA and 100 mA firmware on the same qualified hardware. Do not infer the
+    result from a cached GPS power line.
 
 Additional boot acceptance: delay autonomous startup, disconnect GPS, suppress
 output, try unsupported identity/protocol, request recording/GPS CONFIG during
@@ -195,6 +238,9 @@ preemption, unchanged READ admission/integrity, and successful subsequent
 recording/stop. Probe receiver current and TX parking; do not infer sleep from
 LEDs, silence or PMREQ counters. A receiver starting late/outside its baud window
 can remain awake and unknown under the selected passive-only policy.
+
+The prior software verification and timings below document the original PR #29
+revision, not the later passive-observation follow-up.
 
 Remaining driver limitation: deliberate recording/diagnostic baud changes and
 post-recording suspension still use installed `Serial1.end()`, which waits
