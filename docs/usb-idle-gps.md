@@ -95,24 +95,28 @@ Reusable battery **and** USB boot now run one cooperative state machine:
    UBX bytes use the existing bounded checksum parser. Idle-gap STOPRX/RXTO,
    DMA draining and FLUSHRX collect partial buffers without per-byte polling
    or a second full parser. Parser work is capped at 64 bytes per loop.
-3. Only after fresh awake evidence, connect UART TX at its idle HIGH level and
-   issue **one** empty MON-VER poll at the detected baud. Require the existing
-   supported SPG 5.10 identity predicate **and** protocol 34.10. This identifies
-   the compatible firmware/protocol family, not the physical module label.
+3. Only after fresh awake evidence, stop and drain RX and stop TX, disable UARTE,
+   select UART TX, and restart RX before issuing **one** empty MON-VER poll at
+   the detected baud. TX is preloaded HIGH throughout the handoff. Require the
+   existing supported SPG 5.10 identity predicate **and** protocol 34.10. This
+   identifies the compatible firmware/protocol family, not the physical module
+   label.
 4. Only that checksum-valid identity authorizes the **existing exact PMREQ**
    packet, shared with post-recording suspension: indefinite software standby,
    backup|force flags and UART RX wake source. No baud VALSET, satellite-fix
    wait, recording-profile configuration, persistent write or receiver reset.
-5. Verify fresh ENDTX and exact DMA AMOUNT, park TX HIGH and disconnect it.
-   Discard at least 300 ms of residual data, flush the receiver FIFO and observe
-   RX for up to 1500 ms. Cooperatively acknowledge RXTO, flush/drain the FIFO,
-   and acknowledge TXSTOPPED before disabling UARTE and releasing its pins.
+5. Verify fresh ENDTX and exact DMA AMOUNT, stop and drain RX and stop TX, disable
+   UARTE, disconnect TX, and restart RX. Discard at least 300 ms of residual
+   data, flush the receiver FIFO and observe RX for up to 1500 ms. Cooperatively
+   acknowledge RXTO, flush/drain the FIFO, and acknowledge TXSTOPPED before
+   disabling UARTE and releasing its pins.
    `Serial1` was never begun, so automatic boot never calls `Serial1.end()`.
 6. Stop boot work permanently. No output, continued valid output and inconclusive
    invalid bytes are distinct observations, not proof of receiver power state.
 
 MON-VER response timeout is 650 ms; each TX has a 50 ms completion bound.
-RX start/stop/flush handshakes have 100 ms guards. At 6200 ms elapsed, stop
+RX start/stop/flush handshakes have 100 ms guards; boot TX handoffs have a
+500 ms cooperative guard. At 6200 ms elapsed, stop
 further identification/transmission. Passive post-request work has a separate
 3500 ms bound, and cleanup has a 200 ms deadline. These are cooperative
 deadlines: service must continue, and existing
@@ -157,6 +161,14 @@ recording/receiver diagnostics fail closed; USB READ remains available.
 The owner reported that the breakout LED went out after recording stopped and
 later illuminated again during uninterrupted USB charging. This is compatible
 with a subsequent wake but does not establish receiver current or its cause.
+The earlier boot controller changed `PSEL.TXD` while UARTE was enabled, contrary
+to the nRF52840 UARTE pin-selection requirement. Its boot TX handoffs now stop
+and disable UARTE before changing that register. The normal post-recording path
+already used the BSP's disable-before-disconnect sequence. This corrects a
+specific boot-path defect, but there is no physical evidence that it caused the
+reported LED behaviour or that it prevents later independent wake.
+Existing emulation does not model the electrical UART handoff or enforce the
+hardware's disabled-only pin-selection restriction; validate those on hardware.
 The unchanged PMREQ encodes duration zero, backup|force and UART RX as the sole
 configured wake source; either RX edge can wake the receiver. After suspension
 the firmware preloads and parks its TX GPIO HIGH. The reviewed automatic paths
@@ -175,7 +187,7 @@ the raw controller is used only after that driver releases ownership, or before
 Serial1 starts at boot.
 
 Primary register/protocol evidence: [nRF52840 UARTE product specification](https://infocenter.nordicsemi.com/topic/ps_nrf52840/uarte.html)
-(RXTO/ENDRX ordering, FIFO flushing and pin selection), installed BSP
+(RXTO/ENDRX ordering, FIFO flushing and disabled-only pin selection), installed BSP
 `cores/nRF5/Uart.cpp`, and [MAX-M10S integration manual](https://content.u-blox.com/sites/default/files/MAX-M10S_IntegrationManual_UBX-20053088.pdf)
 section 3.6.3.2. Existing PMREQ evidence remains in
 [idle-power-phase1.md](idle-power-phase1.md).
