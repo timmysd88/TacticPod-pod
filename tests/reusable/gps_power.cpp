@@ -53,8 +53,8 @@ extern "C" unsigned powerCase(unsigned c){
   Io io;io.mode=c;if(c==1 || c==5)io.receiver=9600;
   if(c==11)io.clock=0xffffff00U;
   if(c==12){
-    io.power.asleep();CHECK(!io.power.ready() && !io.power.active());
-    for(unsigned i=0;i<4;++i){io.power.beginWake(io.clock);io.run();CHECK(io.power.ready());io.power.asleep();}
+    io.power.requested();CHECK(!io.power.ready() && !io.power.active());
+    for(unsigned i=0;i<4;++i){io.power.beginWake(io.clock);io.run();CHECK(io.power.ready());io.power.requested();}
     CHECK(io.edges==4 && !io.bad);return 0;
   }
   io.power.beginWake(io.clock);io.run();

@@ -68,6 +68,7 @@ extern "C" unsigned fieldCase(unsigned c) {
   BatteryRuntime::inject(4000,true);mockImuReadCostUs=30;SPI.programDelayMs=10;
   runMs(600);
   if(c==7) {
+    while(GpsReceiver::busy())cycle();
     auto& b=FieldTrace::buffer();b=FieldTrace::Buffer{};
     for(unsigned i=0;i<80;++i)FieldTrace::note(FieldTrace::Kind::Press,millis(),0,i);
     if(b.count!=64 || b.overwritten!=16)return 70;
@@ -189,7 +190,7 @@ extern "C" unsigned preparationLedCase(unsigned c) {
   if(!GpsProfile::currentVerified() || GpsReceiver::busy())return 101;
   if(c<2 || delayedWake){
     reusableReceiver.factoryWake=true;
-    Serial.connected=false;runMs(3500);reusableReceiver.service();
+    Serial.connected=false;runMs(4500);reusableReceiver.service();
     if(!standbyPolicy.inStandby() || !reusableReceiver.sleeping ||
        mockPinLevels[LED_GREEN]!=HIGH)return 102;
   }

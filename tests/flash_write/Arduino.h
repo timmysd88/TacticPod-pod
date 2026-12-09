@@ -123,7 +123,8 @@ inline void __disable_irq() { mockPrimask = 1; }
 inline void __enable_irq() { mockPrimask = 0; }
 static uint8_t mockPinLevels[33] = {};
 static unsigned mockGpsLowParks = 0;
-inline void digitalWrite(uint8_t pin, uint8_t value) { if(pin<33)mockPinLevels[pin]=value; if (pin == LED_RED) ++mockRedWrites; }
+static unsigned mockGpsLowWrites = 0;
+inline void digitalWrite(uint8_t pin, uint8_t value) { if(pin<33)mockPinLevels[pin]=value; if (pin == LED_RED) ++mockRedWrites; if(pin==PIN_SERIAL1_TX && value==LOW)++mockGpsLowWrites; }
 inline void pinMode(uint8_t pin, uint8_t mode) {
   if(pin==PIN_SERIAL1_TX && mode==OUTPUT && mockPinLevels[pin]!=HIGH)++mockGpsLowParks;
 }

@@ -27,6 +27,12 @@ print('PASS: BLE entry/LIST/GET/exit after USB-deferred boot never initializes o
 machine = Native(elf)
 machine.call('reusableInit')
 machine.m.mem_write(machine.s['SPI'], seed)
+assert machine.call('bleDuringPassiveCase', limit=4000000000) == 0, 'BLE during passive GPS observation'
+assert bytes(machine.m.mem_read(machine.s['SPI'], len(seed))) == seed
+print('PASS: BLE completes passive GPS observation without wake or additional transmission', flush=True)
+machine = Native(elf)
+machine.call('reusableInit')
+machine.m.mem_write(machine.s['SPI'], seed)
 assert machine.call('preparationLedCase', 9, limit=4000000000) == 0, 'release during preparation with BLE enabled'
 assert bytes(machine.m.mem_read(machine.s['SPI'], len(seed))) == seed
 print('PASS: release during preparation starts one session without entering BLE or standby', flush=True)

@@ -29,7 +29,8 @@ inline bool supported(const uint8_t* p,size_t n) {
     if(!memcmp(p+i,fw,sizeof(fw)-1) && (p[i+sizeof(fw)-1]==0 || p[i+sizeof(fw)-1]==' '))return true;
   return false;
 }
-enum class State : uint8_t { Awake, Asleep, Deferred, Edge, Settle, Version, VersionWait,
+enum class State : uint8_t { Awake, Requested, NoOutput, ContinuedOutput, Unknown, UartFault,
+  Edge, Settle, Version, VersionWait,
   Baud, BaudDrain, Readback, ReadbackWait, Ready, Failed };
 class Controller {
  public:
@@ -38,8 +39,12 @@ class Controller {
   bool failed() const {return state==State::Failed;}
   bool ready() const {return state==State::Ready;}
   const char* error() const {return reason;}
-  void asleep(){state=State::Asleep;reason="standby requested; current unmeasured";}
-  void defer(const char* why="USB boot deferred; receiver power unmeasured"){state=State::Deferred;reason=why;}
+  void awake(){state=State::Awake;reason="valid GPS output observed; current unmeasured";}
+  void requested(){state=State::Requested;reason="standby requested; passive observation pending; current unmeasured";}
+  void noOutput(){state=State::NoOutput;reason="no output observed after standby request; physical power unknown";}
+  void continued(){state=State::ContinuedOutput;reason="continued valid output after standby request; physical power unknown";}
+  void defer(const char* why="receiver power unknown"){state=State::Unknown;reason=why;}
+  void uartFault(const char* why){state=State::UartFault;reason=why;}
   void uartDiagnostic(){state=State::Awake;reason="isolated UART diagnostic; receiver power unmeasured";}
   void beginWake(uint32_t now){state=State::Edge;started=at=now;attempt=0;changed=false;reason="waking";}
   // Frames must already have passed the shared bounded UBX checksum parser.
@@ -51,7 +56,7 @@ class Controller {
     } else if(state==State::ReadbackWait && cls==6 && id==0x8b && n==12 &&
               p[0]==1 && !p[1] && !p[2] && !p[3] && read32(p+4)==kBaudKey){
       if(read32(p+8)!=kBaud){fail("wake: baud readback mismatch");return;}
-      state=State::Ready;reason="UART verified; recording profile still required";
+      state=State::Ready;reason="GPS active; UART verified; recording profile still required";
     } else if((state==State::ReadbackWait || state==State::BaudDrain) &&
               cls==5 && id==0 && n==2 && p[0]==6 && p[1]==(state==State::ReadbackWait?0x8b:0x8a))
       fail("wake: receiver rejected UART recovery");

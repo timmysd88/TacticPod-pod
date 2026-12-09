@@ -1,7 +1,7 @@
 #include "field_integration.cpp"
 void powerReady(){
   const uint32_t at=millis();
-  while(boot.active() && uint32_t(millis()-at)<5000)cycle();
+  while(boot.active() && uint32_t(millis()-at)<8500)cycle();
   if(!GpsProfile::currentVerified())GpsReceiver::prepareRecording();
   do{cycle();}while((!GpsProfile::currentVerified() || GpsReceiver::busy()) && uint32_t(millis()-at)<45000);
 }
@@ -85,6 +85,10 @@ unsigned downloadCase(unsigned c){
                         "gps_configuration_active=1","gps_uart_scan_active=1"};
     for(unsigned i=0;i<4;++i){
       GpsReceiver::handleCommand(command[i]);
+      if(pendingDiagnostic){
+        if(!GpsReceiver::exportConflict() || GpsReceiver::prepareRecording())return 77;
+        for(const uint32_t at=millis();pendingDiagnostic && uint32_t(millis()-at)<10000;)cycle();
+      }
       if(GpsReceiver::wakeActive()){
         if(!refusedFor("gps_wake_active=1") || GpsReceiver::prepareRecording())return 77;
         for(const uint32_t at=millis();pendingDiagnostic && uint32_t(millis()-at)<10000;)cycle();
@@ -262,10 +266,10 @@ extern "C" unsigned usbIdleCase(unsigned c){
   Serial.connected=true;setup();
   USB_CHECK(!mockGpsLowParks);
   if(cold){
-    runMs(5000);waitIdle();
+    runMs(8000);waitIdle();
     USB_CHECK(suspended && !Serial1.beginCalls && !Serial1.endCalls && !Serial1.writeCalls);
     USB_CHECK(!GpsReceiver::busy() && !GpsReceiver::recordingReady());
-    USB_CHECK(GpsPower::controller().state==(c==3?GpsPower::State::Asleep:GpsPower::State::Deferred));
+    USB_CHECK(GpsPower::controller().state==(c==3?GpsPower::State::NoOutput:GpsPower::State::Unknown));
     USB_CHECK(reusableReceiver.sleeping);
   }else{
     powerReady();waitIdle();
@@ -414,6 +418,10 @@ extern "C" unsigned bootSleepCase(unsigned c){
   if(c==25)reusableReceiver.autonomousAt=3200;
   if(c==26)reusableReceiver.db[22]=115200;
   if(c==27)reusableReceiver.bootOtherSentence=true;
+  if(c==28){reusableReceiver.db[22]=9600;reusableReceiver.autonomousAt=4300;}
+  if(c==29)reusableReceiver.autonomousAt=7000;
+  if(c==30 || c==31)reusableReceiver.ignorePmreq=true;
+  if(c==31)reusableReceiver.badAfterPmreq=true;
   if(c==9 || c==14 || c==23 || c==24)reusableReceiver.autonomousAt=1800;
   if(c==10)reusableReceiver.db[22]=9600;
   if(c==15)reusableReceiver.sleeping=true;
@@ -447,11 +455,11 @@ extern "C" unsigned bootSleepCase(unsigned c){
     }
     BatteryRuntime::injectUsb(true);Serial.connected=true;
   }
-  while(boot.active() && uint32_t(millis()-began)<5100)cycle();
+  while(boot.active() && uint32_t(millis()-began)<8500)cycle();
   reusableReceiver.service();
   bootInfo[0]=boot.completedAt-began;bootInfo[1]=boot.rxBytes;
   bootInfo[2]=boot.polls;bootInfo[3]=boot.sleeps;
-  BOOT_CHECK(!boot.active() && uint32_t(boot.completedAt-began)<=5000);
+  BOOT_CHECK(!boot.active() && uint32_t(boot.completedAt-began)<=8400);
   BOOT_CHECK(!mockGpsLowParks && !reusableReceiver.invalid && !SPI.programs && !SPI.erases);
   if(c==17 || c==18 || c==20){
     BOOT_CHECK(boot.faulted() && GpsReceiver::preparationFailed());
@@ -482,19 +490,21 @@ extern "C" unsigned bootSleepCase(unsigned c){
     return 0;
   }
   const bool unknown=c==2 || c==4 || c==5 || c==6 || c==7 || c==8 ||
-                     c==12 || c==16 || c==19 || c==21 || c==22 || c==26 || c==27;
+                     c==12 || c==16 || c==19 || c==21 || c==22 || c==26 || c==27 || c==29;
   BOOT_CHECK(suspended && !GpsReceiver::recordingReady() && !GpsProfile::currentVerified());
   BOOT_CHECK(!Serial1.beginCalls && !Serial1.endCalls && !Serial1.writeCalls && !reusableReceiver.wakes);
   BOOT_CHECK(boot.sleeps==(unknown?0u:1u));
-  BOOT_CHECK(GpsPower::controller().state==(unknown?GpsPower::State::Deferred:GpsPower::State::Asleep));
+  BOOT_CHECK(GpsPower::controller().state==((c==16 || c==19)?GpsPower::State::UartFault:
+             c==30?GpsPower::State::ContinuedOutput:c==31?GpsPower::State::Unknown:
+             unknown?GpsPower::State::Unknown:GpsPower::State::NoOutput));
   if(c==16)BOOT_CHECK(strstr(boot.status(),"RX start timeout") && !exportOnce());
   if(c==12){
     const unsigned writes=mockUarte.rawWriteCalls;
     for(unsigned n=0;n<3;++n){
       if(n==2)mockTime=0xfffffc00UL;
       GpsReceiver::begin();const uint32_t at=millis();
-      while(boot.active() && uint32_t(millis()-at)<5100)cycle();
-      BOOT_CHECK(!boot.faulted() && !boot.active() && uint32_t(boot.completedAt-at)<=5000);
+      while(boot.active() && uint32_t(millis()-at)<8500)cycle();
+      BOOT_CHECK(!boot.faulted() && !boot.active() && uint32_t(boot.completedAt-at)<=8400);
       BOOT_CHECK(mockUarte.rawWriteCalls==writes && reusableReceiver.sleeping && !reusableReceiver.wakes);
     }
   }
@@ -512,3 +522,85 @@ extern "C" unsigned bootSleepCase(unsigned c){
   return 0;
 }
 #undef BOOT_CHECK
+
+extern "C" unsigned passiveVerifyCase(unsigned c) {
+  using namespace TcbDetail;
+  BatteryRuntime::injectUsb(false);Serial.connected=true;
+  setup();powerReady();waitIdle();
+  if(GpsReceiver::busy() || suspended)return __LINE__;
+  BatteryRuntime::injectUsb(true);
+  reusableReceiver.ignorePmreq=c==1 || c==2 || c==4;
+  reusableReceiver.badAfterPmreq=c==2;
+  const unsigned writes=Serial1.writeCalls,rawWrites=mockUarte.rawWriteCalls;
+  const unsigned wakes=reusableReceiver.wakes;
+  if(!GpsReceiver::suspend() || !standbyObserver.active())return __LINE__;
+  if(GpsPower::controller().state!=GpsPower::State::Requested)return __LINE__;
+  if(c==5)mockUarte.stuckStop=true;
+  if(c==3){
+    if(!Tcb3Session::startFromButton() || !resumeAfterBoot)return __LINE__;
+    for(unsigned n=0;n<1000000 && pending;++n)cycle();
+    if(!owned || !GpsReceiver::recordingReady() || reusableReceiver.wakes<=wakes)return __LINE__;
+    Tcb3Session::handleCommand("TCB STOP");
+    for(unsigned n=0;n<500000 && owned;++n)cycle();
+    return owned || locked || SPI.violations?__LINE__:0;
+  }
+  if(c==4){
+    for(unsigned n=0;n<4;++n){
+      BatteryRuntime::injectUsb(n%2==0);
+      SerialConsole::handleCommand("GPS STATUS");
+      SerialConsole::handleCommand("BAT STATUS");
+      SerialConsole::handleCommand("TCB STATUS");
+      runMs(200);
+    }
+    BatteryRuntime::injectUsb(true);
+  }
+  for(const uint32_t at=millis();standbyObserver.active() && uint32_t(millis()-at)<3000;)cycle();
+  if(standbyObserver.active() || mockGpsLowParks || Serial1.writeCalls!=writes+1 ||
+     mockUarte.rawWriteCalls!=rawWrites || reusableReceiver.wakes!=wakes)return __LINE__;
+  if(c==5){
+    if(!standbyObserver.faulted() || GpsPower::controller().state!=GpsPower::State::UartFault ||
+       GpsReceiver::prepareRecording() || GpsReceiver::exportConflict())return __LINE__;
+    return exportOnce()?__LINE__:0;
+  }
+  if(standbyObserver.faulted() || mockUarte.ENABLE || !suspended)return __LINE__;
+  const auto expected=c==1 || c==4?GpsPower::State::ContinuedOutput:
+                      c==2?GpsPower::State::Unknown:GpsPower::State::NoOutput;
+  if(GpsPower::controller().state!=expected)return __LINE__;
+  return SPI.programs || SPI.erases || SPI.violations?__LINE__:0;
+}
+
+extern "C" unsigned postRecordUsbIdleCase(unsigned externalWake) {
+  using namespace TcbDetail;
+  BatteryRuntime::injectUsb(true);BatteryRuntime::inject(4000,true);Serial.connected=true;
+  setup();powerReady();waitIdle();
+  if(!Tcb3Session::startFromButton())return __LINE__;
+  for(unsigned n=0;n<1000000 && pending;++n)cycle();
+  if(!owned || !GpsReceiver::recordingReady())return __LINE__;
+  runMs(1000);Tcb3Session::handleCommand("TCB STOP");
+  for(unsigned n=0;n<500000 && owned;++n)cycle();
+  for(const uint32_t at=millis();(!suspended || passiveActive()) && uint32_t(millis()-at)<6000;)cycle();
+  if(owned || locked || !suspended || passiveActive() || !reusableReceiver.sleeping ||
+     GpsPower::controller().state!=GpsPower::State::NoOutput)return __LINE__;
+  const unsigned writes=Serial1.writeCalls,begins=Serial1.beginCalls,ends=Serial1.endCalls;
+  const unsigned rawWrites=mockUarte.rawWriteCalls,wakes=reusableReceiver.wakes;
+  const unsigned sleeps=reusableReceiver.sleeps,lowWrites=mockGpsLowWrites;
+  const unsigned programs=SPI.programs,erases=SPI.erases,samples=BatteryRuntime::monitor().s.samples;
+  for(unsigned i=0;i<36;++i){
+    if(externalWake && i==12)reusableReceiver.sleeping=false;
+    Serial.used=0;Serial.output[0]=0;
+    SerialConsole::handleCommand("TCB STATUS");
+    SerialConsole::handleCommand("GPS STATUS");
+    SerialConsole::handleCommand("BAT STATUS");
+    advanceUs(5000000);runMs(30);
+    if(!suspended || passiveActive() || GpsReceiver::wakeActive() ||
+       Serial1.writeCalls!=writes || Serial1.beginCalls!=begins || Serial1.endCalls!=ends ||
+       mockUarte.rawWriteCalls!=rawWrites || reusableReceiver.wakes!=wakes ||
+       reusableReceiver.sleeps!=sleeps || mockGpsLowWrites!=lowWrites || mockGpsLowParks ||
+       mockPinLevels[PIN_SERIAL1_TX]!=HIGH || mockUarte.PSEL.TXD!=0xffffffffUL ||
+       SPI.programs!=programs || SPI.erases!=erases)return __LINE__;
+  }
+  if(BatteryRuntime::monitor().s.samples<=samples ||
+     GpsPower::controller().state!=GpsPower::State::NoOutput ||
+     reusableReceiver.sleeping==bool(externalWake))return __LINE__;
+  return SPI.violations?__LINE__:0;
+}

@@ -103,7 +103,11 @@ boot_cases=('battery cold boot suspends awake GPS without a fix/profile',
             'repeated cable changes during boot do not start recording',
             'late normal-baud autonomous startup is suspended',
             'unexpected baud remains unknown without TX',
-            'checksum-valid empty/unknown sentence cannot authorize TX')
+            'checksum-valid empty/unknown sentence cannot authorize TX',
+            'late factory-baud startup caught in second passive window',
+            'startup after the passive window remains unknown without TX',
+            'continued valid NMEA after PMREQ is reported without retry',
+            'invalid bytes after PMREQ remain unknown')
 for chip in (0,64):
     for c,name in enumerate(boot_cases):
         m=Native(elf);m.call('reusableInit');m.m.mem_write(m.s['SPI'],seed)
@@ -119,3 +123,21 @@ for chip in (0,64):
         info=struct.unpack('<4I',m.get('bootInfo',16))
         print('  boot completed %d ms; RX %d bytes; MON-VER %d; PMREQ %d'%info,flush=True)
         print('PASS:',name,'[Winbond]' if chip else '[XTX]',flush=True)
+verify_cases=('silence after normal standby request', 'continued NMEA after normal request',
+              'invalid output after normal request', 'recording preempts passive verification',
+              'USB transitions and cached Lab commands during verification',
+              'passive UART shutdown fault quarantines ownership without blocking READ')
+for c,name in enumerate(verify_cases):
+    m=Native(elf);m.call('reusableInit');m.m.mem_write(m.s['SPI'],seed)
+    code=m.call('passiveVerifyCase',c,limit=4000000000)
+    if code:print(m.get('Serial',30000)[8:].split(b'\0',1)[0].decode('utf-8','replace'))
+    assert code==0,(name,'line',code)
+    assert bytes(m.m.mem_read(m.s['SPI'],len(seed)))==seed
+    assert bytes(m.m.mem_read(m.s['SPI']+0xfff000,4096))==b'\xa5'*4096
+    print('PASS:',name,flush=True)
+for external in (0,1):
+    m=Native(elf);m.call('reusableInit');m.m.mem_write(m.s['SPI'],seed)
+    code=m.call('postRecordUsbIdleCase',external,limit=4000000000)
+    assert code==0,('post-recording USB idle',external,'line',code)
+    assert bytes(m.m.mem_read(m.s['SPI'],len(seed)))==seed
+    print('PASS: 180 s USB idle after recording; external wake=',bool(external),flush=True)
