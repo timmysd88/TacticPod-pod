@@ -8,8 +8,8 @@
 namespace GpsBoot {
 class Controller {
  public:
-  enum class Phase : uint8_t { Listen, VersionTx, VersionWait, SleepTx, ObserveFlush,
-    Observe, ObserveEnd, Finish, Done, Fault };
+  enum class Phase : uint8_t { Listen, Connect, ConnectStart, VersionTx, VersionWait,
+    SleepTx, Disconnect, ObserveFlush, Observe, ObserveEnd, Finish, Done, Fault };
   static constexpr uint32_t kWindowMs=1400, kBootDeadlineMs=6200;
   static constexpr uint32_t kDiscardMs=300, kObserveMs=1500, kObserveDeadlineMs=3500;
   Phase phase=Phase::Done;
@@ -93,21 +93,31 @@ class Controller {
     if(phase==Phase::Listen){
       if(awake && rx==Rx::Receiving){
         GpsConfig::resetParser();
-        memset(tx,0,sizeof(tx));GpsPower::packet(tx,10,4,0);
-        NRF_UARTE0->PSEL.TXD=43; // UART idle HIGH takes over the preloaded HIGH latch.
-        send(8,now);phase=Phase::VersionTx;++polls;
-        reason="boot awake RX; identifying before standby";
+        phase=Phase::Connect;handoff(now);
+        reason="boot awake RX; preparing UART TX";
       }else if(!awake && uint32_t(now-windowAt)>=kWindowMs){
         if(window==3)finish("boot silent/unidentified; power unmeasured",now);
         else if(rx==Rx::Receiving)stopRx(now);
       }
+    }else if(phase==Phase::Connect || phase==Phase::Disconnect){
+      if(rx==Rx::Off && NRF_UARTE0->EVENTS_TXSTOPPED){
+        NRF_UARTE0->ENABLE=UARTE_ENABLE_ENABLE_Disabled;
+        NRF_UARTE0->PSEL.TXD=phase==Phase::Connect?43:0xffffffffUL;
+        NRF_UARTE0->ENABLE=UARTE_ENABLE_ENABLE_Enabled;
+        if(phase==Phase::Connect)phase=Phase::ConnectStart;
+        else {phase=Phase::ObserveFlush;at=observeStarted=now;}
+        startRx(now);
+      }else if(uint32_t(now-at)>=500)faultFinish("boot UART handoff timeout; power unmeasured",now);
+    }else if(phase==Phase::ConnectStart && rx==Rx::Receiving){
+      memset(tx,0,sizeof(tx));GpsPower::packet(tx,10,4,0);
+      send(8,now);phase=Phase::VersionTx;++polls;
+      reason="boot awake RX; identifying before standby";
     }else if(phase==Phase::VersionTx || phase==Phase::SleepTx){
       if(NRF_UARTE0->EVENTS_ENDTX && NRF_UARTE0->TXD.AMOUNT==txSize){
         if(phase==Phase::SleepTx){
           GpsPower::controller().requested();
           digitalWrite(PIN_SERIAL1_TX,HIGH);
-          NRF_UARTE0->PSEL.TXD=0xffffffffUL;
-          phase=Phase::ObserveFlush;at=observeStarted=now;
+          phase=Phase::Disconnect;handoff(now);
           reason="standby requested; passive observation pending";
         }else{phase=Phase::VersionWait;at=now;}
       }else if(uint32_t(now-at)>=50)faultFinish("boot TX incomplete; power unmeasured",now);
@@ -157,6 +167,10 @@ class Controller {
   void stopRx(uint32_t now) {
     rx=Rx::Stopping;rxAt=now;
     NRF_UARTE0->EVENTS_RXTO=0;NRF_UARTE0->TASKS_STOPRX=1;
+  }
+  void handoff(uint32_t now) {
+    at=now;NRF_UARTE0->EVENTS_TXSTOPPED=0;NRF_UARTE0->TASKS_STOPTX=1;
+    if(rx==Rx::Starting || rx==Rx::Receiving)stopRx(now);
   }
   void finish(const char* why,uint32_t now) {
     if(phase==Phase::Finish)return;
@@ -217,7 +231,7 @@ class Controller {
         }else{
           rx=Rx::Off;
           if(phase!=Phase::Finish){
-            if(phase==Phase::ObserveEnd)return;
+            if(phase==Phase::ObserveEnd || phase==Phase::Connect || phase==Phase::Disconnect)return;
             if(phase==Phase::ObserveFlush && uint32_t(now-at)>=kDiscardMs){
               *nmea=TinyGPSPlus();GpsConfig::resetParser();
               phase=Phase::Observe;at=now;
