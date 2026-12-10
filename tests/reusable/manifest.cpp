@@ -74,6 +74,12 @@ extern "C" unsigned exportBegin(uint32_t id){
   if(id!=3)return 0;
   return exporter.beginSession(flash,id,2*Tcb3::Sector,11*Tcb3::Sector);
 }
+extern "C" unsigned exportEntry(uint32_t index){
+  const Tcb3::ManifestEntry* entry=manifest.entry(index);
+  if(!entry)return 0;
+  return exporter.beginSession(flash,entry->sessionId,entry->firstAddress,
+                               entry->firstAddress+entry->sectorCount*Tcb3::Sector);
+}
 extern "C" unsigned exportAllBegin(){
   exporter.begin(flash);
   return 0;

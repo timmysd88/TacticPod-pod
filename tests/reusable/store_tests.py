@@ -19,6 +19,7 @@ info=struct.unpack('<16I',m.get('sustainedInfo',64));assert info[8]==0xfff000 an
 assert bytes(m.m.mem_read(m.s['nor'],len(seed)))==seed
 assert bytes(m.m.mem_read(m.s['nor']+0xfff000,4096))==b'\xff'*4096
 count=m.word('programs');addresses=struct.unpack('<'+'I'*count,m.get('traceAddress',4*count))
-assert count==16 and min(addresses)==0xffe000 and max(addresses)==0xffef00
+assert count==2 and set(addresses)=={0xffe000,0xffef00}
+assert bytes(m.m.mem_read(m.s['nor']+0xffe100,14*256))==b'\xff'*(14*256)
 assert max(m.get('pageProgramCounts',65536))==1
-print('PASS: last recording sector fills/finalises with explicit loss, 16 single-page programs, diagnostic sector untouched',info)
+print('PASS: oversized frame rejected before programming, Full footer records loss, diagnostic sector untouched',info)

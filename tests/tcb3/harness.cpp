@@ -125,7 +125,8 @@ extern "C" unsigned sustain(unsigned mode){
       if(count>queueHigh)queueHigh=count;
     }
     if(!leased && count && engine.accepting()){
-      if(!engine.offer(sustainedFrames[head],8228))return 3;leased=true;
+      if(engine.offer(sustainedFrames[head],8228))leased=true;
+      else if(!engine.stats.full)return 3;
     }
     // Reserve all flash service in the first blackout ms of each period. This
     // is deliberately more pessimistic than interleaved compressor slices.

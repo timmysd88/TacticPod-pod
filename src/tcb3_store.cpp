@@ -52,11 +52,22 @@ bool Store::offer(const uint8_t* p,unsigned n){
   unsigned count=0,raw=0;const unsigned sizes[]={24,44,40,32};
   for(unsigned i=0;i<4;++i){unsigned c=get(p+16+2*i,2);count+=c;raw+=c*sizes[i];}
   if(!count || count>256 || raw>8192 || raw!=get(p+12,2) || get(p+14,2)>raw){fail("invalid block counts");return false;}
+  if((n+Fragment-1)/Fragment>freeDataPages()){++stats.full;return false;}
   block=p;length=n;offset=checkAt=0;blockCrc=0xffffffffU;stage=State::Validate;return true;
+}
+uint32_t Store::freeDataPages() const {
+  if(stats.next>Tcb3Test::WriteEnd)return 0;
+  const uint32_t future=(Tcb3Test::WriteEnd-stats.next)/Sector*14;
+  if(stage==State::Blank)return future;
+  if(stage==State::Header)return future+14;
+  if(stage==State::Ready || stage==State::Validate || stage==State::Data)
+    return future+(pageIndex<=15?15-pageIndex:0);
+  return 0;
 }
 bool Store::released(){bool v=releasePending;releasePending=false;return v;}
 void Store::finish(uint64_t us,const uint64_t* counts,Reason why,uint32_t rejected,uint32_t missed){
   if(stage==State::Idle || stage==State::Fault || stage==State::Scan)return;
+  if(why==Reason::Full && !stats.full)++stats.full;
   stats.closing=true;stopUs=us;reason=why;stats.rejected=rejected;stats.missed=missed;
   for(unsigned i=0;i<4;++i)stats.offered[i]=counts[i];
 }

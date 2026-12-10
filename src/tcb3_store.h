@@ -61,6 +61,7 @@ public:
   State state() const {return stage;}
   bool accepting() const {return stage==State::Ready && !block && !stats.closing && !stats.full;}
   bool active() const {return stage!=State::Idle && stage!=State::Scan && stage!=State::Probe && stage!=State::Fault;}
+  uint32_t freeDataPages() const;
   uint32_t initialAddress() const {return recoveredStart;}
   // Lowest address a session may use. A valid reset marker owns sector 0, so sessions begin at sector 1.
   uint32_t floor() const {return Tcb3Test::Reusable && epoch?Sector:Tcb3Test::WriteStart;}
