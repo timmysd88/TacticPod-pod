@@ -52,4 +52,45 @@ for c,name in enumerate(('USB-only three consecutive bounded sessions','calibrat
         assert doc['issues'] and doc['sessions'][-1]['status']=='complete'
         if c==12:assert any(s['session_id']==58 and s['frames'] for s in doc['sessions'])
     results.append({'case':name,'metrics':info});print('PASS:',name,info,flush=True)
+
+m=machine();code=m.call('reusableFull',limit=4000000000);assert code==0,('full termination',code)
+info=struct.unpack('<24I',m.get('reusableInfo',96))
+assert bytes(m.m.mem_read(m.s['SPI'],len(seed)))==seed
+image=bytes(m.m.mem_read(m.s['SPI'],0x1000000))
+decoded=decode_image(image[:0xfff000]);assert not decoded['issues']
+session=decoded['sessions'][-1]
+assert session['session_id']==info[3] and not session['issues']
+assert session['footer']['reason']==1 and session['footer']['full']==1
+assert session['footer']['lost']==[0,0,0,0] and session['raw']==m.get('newWire',info[2])
+packets=m.get('usbBytes',info[6]);exported,issues=decode_packets(packets)
+assert not issues and decode_image(exported)['sessions'][-1]['raw']==session['raw']
+
+manifest_elf=compile('tests/reusable/manifest.cpp','reusable-full-manifest-tests')
+ble=Native(manifest_elf);ble.put('nor',image)
+assert ble.call('manifestBegin',0xfff000)==0
+assert ble.call('manifestUpdate',100000,limit=4000000000)==1
+assert not ble.call('manifestFailed') and ble.call('manifestCount')==4
+assert ble.call('manifestEntry',3)==1
+entry=struct.unpack('<21I',ble.get('entryData',84))
+assert entry[0]==info[3] and entry[5]&3==3 and entry[6]==1
+assert ble.call('exportEntry',3)==1
+ble_packets=bytearray()
+for _ in range(100000):
+    n=ble.call('exportStep')
+    if n:
+        ble_packets.extend(ble.get('exportPacket',n));ble.call('exportRelease')
+    if ble.call('exportDone'):break
+else:raise AssertionError('BLE export did not finish')
+ble_image,issues=decode_packets(bytes(ble_packets))
+assert not issues and not ble.call('exportFailed')
+ble_session=decode_image(ble_image)['sessions'][0]
+assert not ble_session['issues'] and ble_session['footer']['reason']==1 and ble_session['raw']==session['raw']
+ble_elf=compile('tests/reusable/ble_cache.cpp','reusable-full-ble-tests',
+    ('tests/recording','tests/flash_write','lib/TinyGPSPlus/src'),(ROOT/'lib/TinyGPSPlus/src/TinyGPS++.cpp',))
+transport=Native(ble_elf);transport.call('reusableInit');transport.m.mem_write(transport.s['SPI'],image)
+code=transport.call('cacheFullDownloadCase',limit=4000000000);assert code==0,('BLE full download',code)
+length=transport.word('usbSize')
+actual_ble_image,issues=decode_packets(transport.get('usbBytes',length))
+assert not issues and decode_image(actual_ble_image)['sessions'][0]['raw']==session['raw']
+print('PASS: Full termination drains pending queues; strict manifest, USB and BLE export decode',info,flush=True)
 (ROOT/'.pio/reusable-integration.json').write_text(json.dumps(results,indent=2)+'\n')

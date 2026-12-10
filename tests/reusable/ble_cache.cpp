@@ -16,6 +16,27 @@ static bool cacheConnect(){
   return BleRuntime::active() && fieldBle.link;
 }
 
+extern "C" unsigned cacheFullDownloadCase(unsigned){
+  CACHE_CHECK(cacheBoot() && warmBleCache() && cacheConnect());
+  CACHE_CHECK(Tcb3Session::bleBeginList() && Tcb3Session::bleListDone());
+  CACHE_CHECK(Tcb3Session::bleSessionCount()==4);
+  const auto* entry=Tcb3Session::bleSession(3);
+  CACHE_CHECK(entry && entry->footerReason==1 && (entry->flags&3)==3);
+  CACHE_CHECK(Tcb3Session::bleBeginSession(entry->sessionId,entry->resetEpoch));
+  usbSize=0;
+  for(unsigned n=0;n<100000 && !Tcb3Session::bleTransferDone();++n){
+    Tcb3Session::bleService(16);unsigned length=0;
+    const uint8_t* packet=Tcb3Session::blePacket(length);
+    if(packet){
+      CACHE_CHECK(usbSize+length<=sizeof(usbBytes));
+      memcpy(usbBytes+usbSize,packet,length);usbSize+=length;Tcb3Session::bleReleasePacket();
+    }
+  }
+  CACHE_CHECK(Tcb3Session::bleTransferDone() && !Tcb3Session::bleTransferFailed() && usbSize);
+  Tcb3Session::bleFinishSession();Tcb3Session::bleFinishList();Tcb3Session::bleCancel();
+  return SPI.programs || SPI.erases || SPI.violations || SPI.wakeDelayViolations;
+}
+
 extern "C" unsigned cacheReadyCase(unsigned){
   CACHE_CHECK(cacheBoot() && cacheConnect());
   const unsigned before=SPI.bulkReads,releases=SPI.releases;

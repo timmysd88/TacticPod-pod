@@ -351,6 +351,10 @@ void stop(Tcb3::Reason why){
     FieldTrace::note(FieldTrace::Kind::Finalising,millis(),store.stats.session,unsigned(why));
   }else if(why!=Tcb3::Reason::Clean)reason=why;
 }
+void stopIfFull(){
+  if(owned && !finishing && store.freeDataPages()<=CompactRecorder::pendingPages(Tcb3::Fragment))
+    stop(Tcb3::Reason::Full);
+}
 #if TACTICPOD_REUSABLE
 void batteryEvent(unsigned action){
   uint8_t e[32]{};e[0]=4;e[1]=1;Tcb3::put(e+2,32,2);Tcb3::put(e+4,MonotonicClock::now(),8);
@@ -398,6 +402,7 @@ bool faulted(){return locked || store.state()==Tcb3::State::Fault || CompactReco
   ;}
 bool takeCleanCompletion(){bool completed=cleanCompletionPending;cleanCompletionPending=false;return completed;}
 void observation(unsigned kind){
+  stopIfFull();
   if(Tcb3Test::Enabled && owned && !finishing && MonotonicClock::now()-testStartedUs>=Tcb3Test::CaptureUs)stop(Tcb3::Reason::Clean);
 #if TACTICPOD_REUSABLE
   if(owned && !finishing && capReached(MonotonicClock::now()))stop(Tcb3::Reason::Clean);
@@ -691,6 +696,7 @@ void update(bool allow){
     return;
   }
 #endif
+  if(!locked)stopIfFull();
 #if TACTICPOD_REUSABLE
   BatteryRuntime::noteLoad(owned || pending);
   BatteryRuntime::update(allow && !pageOpen); // Never sample the ADC mid flash-page transaction.
@@ -792,10 +798,13 @@ void update(bool allow){
       if(finishing && !store.stats.closing && (store.stats.full || (!c.inputUsed && !c.outputReady)))
         store.finish(stopUs,offered,reason,c.rejected,storeMissed);
       if(store.stats.finished){
+        if(reason==Tcb3::Reason::Full && (c.inputUsed || c.outputReady) && !CompactRecorder::clear()){
+          locked=true;
+        }
         // A full partition is finalised with its reserved footer page: a complete, readable session.
         cleanCompletionPending=(reason==Tcb3::Reason::Clean || reason==Tcb3::Reason::Full) && !locked;
         FieldTrace::note(cleanCompletionPending?FieldTrace::Kind::Complete:FieldTrace::Kind::Fault,millis(),store.stats.session,unsigned(reason));
-        owned=false;finishing=false;storeReport("STOPPED");
+        owned=false;finishing=false;storeReport(locked?"FAULT: retained compressor buffers":"STOPPED");
 #if TACTICPOD_REUSABLE
         if(reason!=Tcb3::Reason::Clean && reason!=Tcb3::Reason::Full)locked=true;
 #endif

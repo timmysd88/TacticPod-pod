@@ -262,10 +262,13 @@ no trusted footer and may have unknown RAM/power-loss counts. Do not infer zero
 loss from an absent footer.
 
 On overflow/deadline loss, capture stops and retained frames drain before a
-loss-marked footer. On full, a partially persisted frame is not counted committed;
-remaining offered records are counted lost and the reserved footer page records
-the full stop. Remaining RAM is retained until explicit COMP CLEAR. Under normal
-stop, all accepted records drain before finalisation.
+loss-marked footer. Current firmware stops ahead of full using a bounded
+compressor-drain reserve and admits only whole frames. It writes the existing
+reason 1 Full footer after draining; an independently rejected frame is not
+partially programmed, and any uncommitted offered observations are counted as
+lost. The detailed reserve and physical validation limits are described in
+[reusable recording behaviour](reusable-prototype.md#recording-until-the-button-stops-it).
+Under normal stop, all accepted records drain before finalisation.
 
 ## Recovery and corruption
 

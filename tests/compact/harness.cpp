@@ -85,5 +85,14 @@ extern "C" unsigned runScenario(unsigned scenario) {
     for(unsigned i=0;i<20;++i) {putTime(i);observe(imu,24);update();}
     return stats().accepted==20 && !Serial.overfilledWrites ? 0:22;
   }
+  if(scenario==10) {
+    if(!start() || pendingPages(216))return 23;
+    putTime(1);observe(imu,24);
+    if(pendingPages(216)!=1)return 24;
+    stop();if(run(0))return 25;
+    size_t n;const uint8_t* p=output(n);
+    if(!p || pendingPages(216)!=(n+215)/216)return 26;
+    release();return pendingPages(216)?27:0;
+  }
   return 99;
 }

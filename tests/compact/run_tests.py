@@ -111,7 +111,7 @@ def golden_records():
 def main():
     results={'compiler':'ARM GCC -Ofast, Cortex-M4 Thumb','hardware_timing_validated':False,
              'timing_model':'instruction counts only; no MCU cycles or interrupts simulated', 'cases':{}}
-    for scenario in range(10):
+    for scenario in range(11):
         assert call(machine(),'runScenario',scenario)==0,scenario
         print('PASS: native control/backpressure scenario',scenario,flush=True)
     for name,records in golden_records():

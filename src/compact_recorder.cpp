@@ -297,6 +297,14 @@ namespace CompactRecorder {
 using namespace CompactDetail;
 bool capturing() {return totals.capturing;}
 Stats stats() {Stats s=totals;s.inputUsed=sourceUsed();s.outputReady=readyUsed();return s;}
+unsigned pendingPages(unsigned fragmentBytes) {
+  unsigned pages=0;
+  for(const auto& s:sources)
+    if(s.state!=SourceState::Free && s.count) pages+=(s.size+36+fragmentBytes-1)/fragmentBytes;
+  for(const auto& d:destinations)
+    if(d.ready) pages+=(d.size+fragmentBytes-1)/fragmentBytes;
+  return pages;
+}
 bool clear() {
   if(totals.capturing) return false;
   for(auto& s:sources) {s.state=SourceState::Free;s.size=s.count=0;}

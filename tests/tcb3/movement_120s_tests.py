@@ -82,14 +82,23 @@ print('PASS: cancelling the read-only append probe cannot allocate from a partia
 m=Native(elf);m.call('init',1);m.m.mem_write(m.s['nor'],seed);m.call('tick',4128+64)
 assert m.word('info')==1
 code=m.call('sustain',3,limit=4000000000);assert code==0,code
-metrics=struct.unpack('<16I',m.get('sustainedInfo',64));assert metrics[8]==0x100000 and metrics[9]==1 and metrics[7]==0
+# 245 sectors hold 87 complete 39-page frames, leaving 37 data pages.
+metrics=struct.unpack('<16I',m.get('sustainedInfo',64));assert metrics[8]==0xfe000 and metrics[9]==1 and metrics[7]==0
+assert metrics[:3]==(88,87,1)
 assert metrics[2]==1 and metrics[3]<2000
 assert bytes(m.m.mem_read(m.s['nor'],45056))==seed
+assert bytes(m.m.mem_read(m.s['nor']+0xfd600,9*256))==b'\xff'*(9*256)
+assert bytes(m.m.mem_read(m.s['nor']+0xfe000,0x2000))==b'\xff'*0x2000
 assert bytes(m.m.mem_read(m.s['nor']+0x100000,0x1000000-0x100000))==b'\xff'*(0x1000000-0x100000)
 programs=m.word('programs');addresses=struct.unpack('<'+'I'*programs,m.get('traceAddress',4*programs))
-assert all(0xb000<=a<=0xfff00 for a in addresses) and max(addresses)==0xfff00
+assert all(0xb000<=a<=0xfff00 for a in addresses) and max(addresses)==0xfdf00
 assert max(m.get('pageProgramCounts',65536))==1
-print('PASS: maximum raw-frame pacing to exact append fence, one program per page, old session preserved',metrics,flush=True)
+doc=decode_image(bytes(m.m.mem_read(m.s['nor'],metrics[8])));s=doc['sessions'][-1]
+assert not doc['issues'] and not s['issues'] and len(s['frames'])==87
+assert s['footer']['reason']==1 and s['footer']['full']==1
+assert s['footer']['offered']==[0,0,0,88*256]
+assert s['footer']['committed']==[0,0,0,87*256] and s['footer']['lost']==[0,0,0,256]
+print('PASS: maximum raw-frame pacing rejects the next frame before the append fence, old sessions preserved',metrics,flush=True)
 (ROOT/'.pio/phase3b10-fence.json').write_text(json.dumps({'metrics':metrics,'programs':programs,'highest_program_page':max(addresses)})+'\n')
 
 for mode,label in enumerate(('start address tamper','pre-program address tamper','unreadable allocated sector')):

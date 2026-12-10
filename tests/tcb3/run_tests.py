@@ -16,6 +16,11 @@ def frame(records,sequence):
     data=codec.HEADER.pack(b'TCB3',0,predictor,0,0,sequence,len(raw),len(body),*counts,base)+body
     return data+struct.pack('<I',zlib.crc32(data))
 
+def raw_frame(records,sequence):
+    raw=codec.canonical(records);counts=[sum(r.kind==k for r in records) for k in range(1,5)]
+    data=codec.HEADER.pack(b'TCB3',0,0,0,0,sequence,len(raw),len(raw),*counts,records[0].us)+raw
+    return data+struct.pack('<I',zlib.crc32(data))
+
 def machine():
     m=Native(ELF);m.call('init',1);m.call('tick',4095);assert m.word('info')==1;return m
 def info(m):return struct.unpack('<10I',m.get('info',40))
@@ -208,11 +213,60 @@ class Persistent(unittest.TestCase):
         # Raw block deliberately spans >one sector.
         rows=[codec.Record(1,i*5000,tuple(((i*7919+a*8191)&65535)-32768 for a in range(6))) for i in range(256)]
         raw=codec.canonical(rows);body=codec.HEADER.pack(b'TCB3',0,0,0,0,0,len(raw),len(raw),256,0,0,0,0)+raw
-        data=body+struct.pack('<I',zlib.crc32(body));m.put('input',data);m.call('offer',len(data))
+        data=body+struct.pack('<I',zlib.crc32(body));m.put('input',data)
+        self.assertEqual(m.call('offer',len(data)),0)
         until(m,lambda s:s[5]==1);m.put('offeredCounts',struct.pack('<4Q',256,0,0,0));m.call('stop',1)
         until(m,lambda s:s[8]==1);self.assertEqual(info(m)[3],0)
         self.assertEqual(m.get('nor',0x1000000)[END:],b'\xff'*4096);self.assertFalse(m.word('violations'))
-        decoded=decode_image(m.get('nor',END));self.assertEqual(decoded['sessions'][0]['footer']['lost'],[256,0,0,0])
+        self.assertEqual(bytes(m.m.mem_read(m.s['nor']+END-4096+256,14*256)),b'\xff'*(14*256))
+        decoded=decode_image(m.get('nor',END));self.assertFalse(decoded['issues'])
+        self.assertEqual(decoded['sessions'][0]['footer']['lost'],[256,0,0,0])
+    def test_full_frame_admission_across_last_two_sectors(self):
+        m=machine();m.m.mem_write(m.s['nor']+END-3*4096,b'TPH1');m.call('init',0);m.call('tick',4095)
+        self.assertEqual(info(m)[1],END-2*4096);self.assertEqual(m.call('start'),1)
+        until(m,lambda s:s[0]==4)
+        frames=[]
+        for sequence,count in enumerate((126,110)):
+            rows=[codec.Record(1,1000+sequence*1000+i,tuple(range(6))) for i in range(count)]
+            data=raw_frame(rows,sequence);frames.append(data);m.put('input',data)
+            self.assertEqual(m.call('offer',len(data)),1)
+            until(m,lambda s:s[3]==sequence+1)
+        self.assertEqual([((len(data)+215)//216) for data in frames],[15,13])
+        before=m.word('programs')
+        next_frame=raw_frame([codec.Record(1,4000,tuple(range(6)))],2)
+        m.put('input',next_frame);self.assertEqual(m.call('offer',len(next_frame)),0)
+        self.assertEqual(m.word('programs'),before)
+        m.put('offeredCounts',struct.pack('<4Q',237,0,0,0));m.call('stop',1)
+        until(m,lambda s:s[8]==1)
+        decoded=decode_image(m.get('nor',END))
+        self.assertFalse(decoded['issues']);session=decoded['sessions'][0]
+        self.assertFalse(session['issues']);self.assertEqual(session['footer']['reason'],1)
+        self.assertEqual(session['footer']['committed'],[236,0,0,0])
+        self.assertEqual(session['footer']['lost'],[1,0,0,0])
+        self.assertEqual(m.get('nor',0x1000000)[END:],b'\xff'*4096)
+    def test_power_cut_during_admitted_last_frame_preserves_prior_session(self):
+        m=machine();save(m,self.frames,self.blocks)
+        old=image(m);m.m.mem_write(m.s['nor']+END-3*4096,b'TPH1')
+        m.call('init',0);m.call('tick',4095);self.assertEqual(m.call('start'),1)
+        until(m,lambda s:s[0]==4)
+        rows=[codec.Record(1,1000+i,tuple(range(6))) for i in range(126)]
+        data=raw_frame(rows,0);m.put('input',data);self.assertEqual(m.call('offer',len(data)),1)
+        for _ in range(20000):
+            m.call('tick',1)
+            if info(m)[4]==14:break
+        else:self.fail('first 14 frame fragments did not commit')
+        self.assertEqual(info(m)[3],0)
+        interrupted=m.get('nor',END);self.assertEqual(interrupted[:len(old)],old)
+        self.assertTrue(decode_image(interrupted)['issues'])
+        m.call('init',0);m.call('tick',4095)
+        self.assertEqual(info(m)[1],END-4096)
+        final=[codec.Record(1,2000,tuple(range(6)))]
+        save(m,[raw_frame(final,0)],[final])
+        self.assertEqual(m.get('nor',len(old)),old)
+        decoded=decode_image(m.get('nor',END))
+        self.assertEqual(decoded['sessions'][0]['raw'],self.raw)
+        self.assertEqual(decoded['sessions'][-1]['raw'],codec.canonical(final))
+        self.assertEqual(m.get('nor',0x1000000)[END:],b'\xff'*4096)
     def test_corrupt_page_recovers_later_independent_block(self):
         m=machine();save(m,self.frames,self.blocks);data=bytearray(image(m))
         data[256+80]^=1

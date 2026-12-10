@@ -209,3 +209,71 @@ extern "C" unsigned reusableCase(unsigned c){
   reusableInfo[6]=usbSize;
   return Tcb3Session::exporting() || !usbSize || Serial.overfilledWrites?20:0;
 }
+
+extern "C" unsigned reusableFull(){
+  using namespace TcbDetail;
+  memcpy(SPI.memory+0xff2000,"TPH1",4); // Twelve append sectors remain.
+  Serial.connected=false;setup();startupPending=false;waitIdle();Serial.connected=true;
+  BatteryRuntime::inject(4000,true);
+  Tcb3Session::handleCommand("TCB DURATION UNLIMITED");
+  Tcb3Session::handleCommand("TCB START");
+  for(unsigned n=0;n<200000 && pending && !owned && !locked;++n)cycle();
+  if(!owned || locked || store.initialAddress()!=0xff3000)return 1;
+  unsigned random=1;bool sawQueues=false;
+  for(unsigned block=0;block<5 && !finishing;++block){
+    for(unsigned i=0;i<256 && !finishing;++i){
+      uint8_t event[32]={4,1,32,0};
+      Tcb3::put(event+4,MonotonicClock::now(),8);
+      random=random*1664525U+1013904223U;Tcb3::put(event+12,1+(random&0x7fff),2);
+      event[14]=(random>>16)&3;event[15]=(random>>18)%5;
+      random=random*1664525U+1013904223U;Tcb3::put(event+16,random);
+      random=random*1664525U+1013904223U;Tcb3::put(event+20,random);
+      random=random*1664525U+1013904223U;Tcb3::put(event+24,(uint64_t(random)<<32)|~random,8);
+      Tcb3Session::observation(4);
+      if(finishing)break;
+      CompactRecorder::observe(event,sizeof(event));
+      if(CompactRecorder::stats().fault || newWireSize+sizeof(event)>sizeof(newWire))return 2;
+      memcpy(newWire+newWireSize,event,sizeof(event));newWireSize+=sizeof(event);
+      const auto q=CompactRecorder::stats();sawQueues|=q.inputUsed==2 && q.outputReady==2;
+    }
+    if(finishing)break;
+    if(block<4){
+      advanceUs(2000001);CompactRecorder::update();
+      if(block<3){
+        const unsigned expected=block?block:1;
+        for(unsigned n=0;n<100000 && CompactRecorder::stats().outputReady<expected;++n)
+          CompactRecorder::update();
+        if(CompactRecorder::stats().outputReady<expected)return 3;
+      }
+      if(block==0){
+        for(unsigned n=0;n<200000 && !store.stats.blocks && !locked;++n){
+          advanceUs(1000);CompactRecorder::update();Tcb3Session::update();
+        }
+        if(store.stats.blocks!=1 || finishing || locked)return 4;
+      }
+    }
+  }
+  for(unsigned n=0;n<400000 && !finishing && !locked;++n){
+    advanceUs(1000);CompactRecorder::update();Tcb3Session::update();
+    const auto q=CompactRecorder::stats();sawQueues|=q.inputUsed==2 && q.outputReady==2;
+  }
+  if(!finishing || reason!=Tcb3::Reason::Full || !sawQueues)return 5;
+  for(unsigned n=0;n<400000 && owned && !locked;++n){
+    advanceUs(1000);CompactRecorder::update();Tcb3Session::update();
+  }
+  const auto q=CompactRecorder::stats();
+  if(owned || locked || !store.stats.finished || q.capturing || q.inputUsed || q.outputReady ||
+     q.rejected || storeMissed || !store.stats.full || store.stats.committed[3]!=newWireSize/32)return 6;
+  const unsigned programs=SPI.programs;
+  for(unsigned n=0;n<10000;++n)cycle();
+  if(owned || pending || CompactRecorder::capturing() || SPI.programs!=programs)return 7;
+  waitIdle();Serial.connected=true;Serial.freeSpace=31;captureUsb=true;
+  Tcb3Session::handleCommand("TCB READ");
+  for(unsigned n=0;n<300000 && Tcb3Session::exporting();++n)cycle();
+  if(Tcb3Session::exporting() || !usbSize || SPI.erases || SPI.violations || Serial.overfilledWrites)return 8;
+  for(unsigned a=0xfff000;a<0x1000000;++a)if(SPI.memory[a]!=0xa5)return 9;
+  reusableInfo[0]=store.stats.next;reusableInfo[1]=SPI.programs;reusableInfo[2]=newWireSize;
+  reusableInfo[3]=store.stats.session;reusableInfo[4]=store.stats.pages;reusableInfo[5]=store.stats.blocks;
+  reusableInfo[6]=usbSize;reusableInfo[7]=store.freeDataPages();
+  return 0;
+}

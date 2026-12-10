@@ -35,7 +35,7 @@ for case,name in enumerate(names):
 (ROOT/'.pio/phase3b6-first-write.json').write_text(json.dumps(results,indent=2)+'\n')
 elf=compile('tests/tcb3/first_store.cpp','tcb3-first-fence-tests')
 m=Native(elf);result=m.call('firstFence');assert result==0,result
-print('PASS: production engine fills all 16 allowed sectors, reports full, finalises within fence; all later bytes unchanged')
+print('PASS: production engine rejects an oversized final frame, finalises within fence; all later bytes unchanged')
 elf=compile('tests/tcb3/first_console.cpp','tcb3-first-console-tests',('tests/recording','tests/flash_write'))
 m=Native(elf);result=m.call('firstConsole');assert result==0,result
 print('PASS: actual USB console and diagnostic entry refuse all erases/V1 writes; 20-second disconnected boot never records')

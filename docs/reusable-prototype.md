@@ -221,15 +221,46 @@ A physical-button start begins an **until-stop** session (no time cap). `TCB DUR
 UNLIMITED` selects the same for USB `TCB START`; `TCB DURATION 1..1800` still
 selects the timed mode (`TCB DURATION 0` is refused). `TCB STATUS` reports
 `mode=until_stop|timed` and `free_sectors=N`. The TCB3/TPX3 format is unchanged
-(`src/tcb3_store.*` are byte-identical, hash-guarded in `standby_tests.py`).
+(the storage code remains hash-guarded in `standby_tests.py`).
 
-Until-stop admission requires at least 8 free sectors. The store reserves page 15 of
-every sector for the footer, so when the partition fills the session stops with
-reason Full and is still finalised; this is treated as a clean completion (a readable
-session, not a fault-lock). The next start is then refused ("insufficient session
-capacity") with the red start-failure pattern. Existing sessions are never overwritten.
-No maximum recording duration is claimed: it depends on measured compression and is
-unverified. The 60-second finalisation watchdog still applies after a stop.
+Until-stop admission requires at least 8 free sectors. Before each observation,
+the session compares the remaining data pages with the maximum pages needed to drain
+accepted compressor inputs and outputs. It stops accepting observations when the
+reserve is reached, drains complete frames, and writes and verifies the existing
+reason 1 (Full / STORAGE_FULL) footer. Page 15 of every sector remains reserved for
+that footer. The stop does not automatically start another recording, and completed
+recordings are not overwritten. A later start can still be refused by the existing
+admission checks. The 60-second finalisation watchdog still applies.
+
+The compressor has two 8192-byte input slots and two 8228-byte output slots.
+An occupied input is budgeted at its raw byte count plus the 36-byte frame envelope;
+a ready output, including a leased frame, is budgeted at its actual frame length.
+Encoding cannot exceed raw fallback. Each nonempty frame is rounded up separately
+to 216-byte fragments. The maximum is therefore four 8228-byte frames, or
+4 x 39 = **156 data pages**: 33,696 bytes of fragment capacity in 39,936 bytes of
+physical data pages. Depending on the starting page, those pages can span up to
+13 sectors. Sector headers and reserved footer pages are not counted as data pages.
+The reserve is dynamic, not a permanently withheld partition: it is used to write
+the queued frames during finalisation. Conservative raw bounds and counting the
+already-written part of a leased frame can leave up to 156 data pages unused when
+capture stops, less what is needed to drain. No fixed duration is claimed.
+The existing Lab and app decoders classify any nonzero footer reason as
+`closed_with_loss`, even when the Full footer reports zero lost observations;
+this classification does not prevent import.
+
+Every offered frame also independently requires enough remaining data pages for its
+entire length before its first fragment is written. If that guard rejects a frame,
+no part is programmed; the existing footer loss counters record uncommitted
+observations and retained compressor buffers are cleared after the footer verifies.
+Flash/program faults and power loss can still interrupt finalisation; they do not
+become successful Full footers. Existing CRC and interrupted-session recovery apply.
+
+Before any physical test, separately obtain permission to use a backed-up,
+sacrificial pod. Test both supported flash families with controlled near-full
+images; verify the reason, accounting and CRCs through USB and BLE, preceding
+recordings and the diagnostic-sector canary, no restart, acquisition timing and
+queue high-water marks. Separately authorize controlled power cuts during frame and
+footer programming, then check recovery. Simulation is not electrical qualification.
 
 ## LED summary
 
