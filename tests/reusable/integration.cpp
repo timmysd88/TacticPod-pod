@@ -2,13 +2,42 @@
 #define TACTICPOD_BATTERY_SIM 1
 #define TACTICPOD_TCB3_FLASH_ENABLED 1
 #define TCB_SIM_FLASH_BYTES 0x1000000
-#define TCB_SIM_USB_CAPACITY 700000
+#define TCB_SIM_USB_CAPACITY 2000000
 #define TCB_SIM_CYCLE_HOOK reusableGpsService
 #include <stdint.h>
+struct ReusableMockFicr { uint32_t DEVICEID[2]; };
+ReusableMockFicr reusableMockFicr={{0x89abcdefU,0x01234567U}};
+#define NRF_FICR (&reusableMockFicr)
 void reusableObservation(const uint8_t*,unsigned);
 #define TCB_SIM_OBSERVATION reusableObservation
 #include "../tcb3/integration.cpp"
+#include "../../src/reset_markers.cpp"
+#include "../../src/recording_storage_init.cpp"
+#include "../../src/recording_storage_authority.cpp"
 #include "../../src/battery_runtime.cpp"
+void fillCurrentEpochHeaders(uint32_t first,uint32_t end,uint32_t sessionId,bool close=false){
+  uint8_t header[Tcb3::Page];memcpy(header,SPI.memory+0xe000,sizeof(header));
+  for(uint32_t at=first,sequence=0;at<end;at+=Tcb3::Sector,++sequence){
+    Tcb3::put(header+4,sessionId);Tcb3::put(header+8,0);
+    Tcb3::put(header+20,sequence);Tcb3::put(header+120,0x12345000);
+    Tcb3::put(header+248,~Tcb3::crc32(header,248));memcpy(SPI.memory+at,header,sizeof(header));
+  }
+  if(close && end>first){
+    uint8_t footer[Tcb3::Page];memset(footer,0xff,sizeof(footer));
+    Tcb3::put(footer,Tcb3::Footer);Tcb3::put(footer+4,sessionId);
+    Tcb3::put(footer+8,0);Tcb3::put(footer+12,160,2);Tcb3::put(footer+14,0,2);
+    Tcb3::put(footer+16,0);Tcb3::put(footer+20,1);
+    Tcb3::put(footer+24,Tcb3::get(header+24,8)+1,8);
+    for(unsigned i=0;i<4;++i){
+      Tcb3::put(footer+32+8*i,0,8);Tcb3::put(footer+64+8*i,0,8);
+      Tcb3::put(footer+96+8*i,0,8);
+    }
+    for(unsigned i=128;i<148;i+=4)Tcb3::put(footer+i,0);
+    Tcb3::put(footer+148,0);Tcb3::put(footer+152,0);Tcb3::put(footer+156,0);
+    Tcb3::put(footer+248,~Tcb3::crc32(footer,248));Tcb3::put(footer+252,0xc0dec0de);
+    memcpy(SPI.memory+end-Tcb3::Sector+15*Tcb3::Page,footer,sizeof(footer));
+  }
+}
 // Recorder tests now receive real UBX replies from the independent receiver
 // transaction model. No production GPS readiness check is bypassed.
 struct PowerReceiver : ProfileModel::Receiver {
@@ -107,13 +136,14 @@ extern "C" unsigned reusableInit(){
 extern "C" unsigned reusableCase(unsigned c){
   using namespace TcbDetail;
   memcpy(protectedPrefix,SPI.memory,sizeof(protectedPrefix));
-  if(c==4)SPI.memory[0x39040]=0;
-  if(c==5)SPI.memory[0xffd000]=0; // At most one free final recording sector.
+  if(c==4)SPI.memory[0x3c040]=0;
+  if(c==5)fillCurrentEpochHeaders(0x3c000,Tcb3Test::WriteEnd,61);
   Serial.connected=false;setup();startupPending=false;waitIdle();Serial.connected=true; // Commands arrive over an open port, which also holds standby off.
   if(owned || pending || SPI.programs || SPI.enables || RamObservations::capturing())return 1;
   if(!Tcb3Session::guardCommand("RECORD START") || !Tcb3Session::guardCommand("RECORD ERASE") ||
      !Tcb3Session::guardCommand("RECORD ERASE CONFIRM") || !Tcb3Session::guardCommand("ERASE FFF000"))return 2;
   Recorder::handleCommand("RECORD START");Recorder::handleCommand("RECORD ERASE");Recorder::handleCommand("RECORD ERASE CONFIRM");
+  if(Recorder::recording() || Recorder::exclusive())return 6;
   if(SPI.programs || SPI.erases || SPI.enables)return 3;
   BatteryRuntime::inject(4000,true);
   if(c==1 || c==2){
@@ -153,8 +183,9 @@ extern "C" unsigned reusableCase(unsigned c){
     Tcb3Session::handleCommand("TCB START");
     for(unsigned n=0;n<200000 && pending && !owned && !locked;++n)cycle();
     if(c==3)return !owned && !pending && !SPI.programs && !BatteryRuntime::monitor().s.stop?0:6;
-    if(c==4)return locked && !SPI.programs && !SPI.enables?0:7;
-    if(c==5)return !owned && !pending && !SPI.programs && !SPI.enables?0:8;
+    if(c==4)return owned && !locked && SPI.erases==1?0:7;
+    if(c==5)return !owned && !pending && !SPI.programs && !SPI.enables &&
+      store.stats.next==Tcb3Test::WriteEnd && store.stats.full?0:8;
     if(!owned || locked || store.stats.session<58 || store.initialAddress()<0x39000)return 9;
     const uint64_t start=testStartedUs;
     Tcb3Session::handleCommand("TCB START");if(testStartedUs!=start || !owned)return 10;
@@ -195,7 +226,8 @@ extern "C" unsigned reusableCase(unsigned c){
     for(unsigned n=0;n<30;++n){advanceUs(1000000);Tcb3Session::update(false);}
     if(!BatteryRuntime::monitor().mayStart(MonotonicClock::now()) || owned || pending || SPI.programs!=before)return 23;
   }
-  if(memcmp(protectedPrefix,SPI.memory,sizeof(protectedPrefix)) || SPI.erases || SPI.violations)return 18;
+  if(memcmp(protectedPrefix,SPI.memory,sizeof(protectedPrefix)) ||
+     (c==9?SPI.erases>1:SPI.erases!=0) || SPI.violations)return 18;
   for(unsigned a=0xfff000;a<0x1000000;++a)if(SPI.memory[a]!=0xa5)return 19;
   reusableInfo[0]=store.stats.next;reusableInfo[1]=SPI.programs;reusableInfo[2]=newWireSize;
   reusableInfo[3]=maxServiceUs;reusableInfo[4]=store.stats.maxBlockMs;reusableInfo[5]=store.stats.session;
@@ -212,7 +244,7 @@ extern "C" unsigned reusableCase(unsigned c){
 
 extern "C" unsigned reusableFull(){
   using namespace TcbDetail;
-  memcpy(SPI.memory+0xff2000,"TPH1",4); // Twelve append sectors remain.
+  fillCurrentEpochHeaders(0x3c000,0xff3000,61,true); // Leave twelve recording sectors for finalisation.
   Serial.connected=false;setup();startupPending=false;waitIdle();Serial.connected=true;
   BatteryRuntime::inject(4000,true);
   Tcb3Session::handleCommand("TCB DURATION UNLIMITED");
@@ -268,7 +300,8 @@ extern "C" unsigned reusableFull(){
   for(unsigned n=0;n<10000;++n)cycle();
   if(owned || pending || CompactRecorder::capturing() || SPI.programs!=programs)return 7;
   waitIdle();Serial.connected=true;Serial.freeSpace=31;captureUsb=true;
-  Tcb3Session::handleCommand("TCB READ");
+  if(!dump.beginSession(port,store.stats.session,store.initialAddress(),store.stats.next))return 8;
+  exportSent=0;dumping=true;if(!lineAt)lineSize=0;
   for(unsigned n=0;n<300000 && Tcb3Session::exporting();++n)cycle();
   if(Tcb3Session::exporting() || !usbSize || SPI.erases || SPI.violations || Serial.overfilledWrites)return 8;
   for(unsigned a=0xfff000;a<0x1000000;++a)if(SPI.memory[a]!=0xa5)return 9;

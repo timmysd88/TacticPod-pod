@@ -16,6 +16,10 @@ extern "C" unsigned productionBegin(unsigned end){
   readBytes=readCalls=scanSteps=writeCalls=maxReadsPerStep=maxStatusPerStep=exportStatusPolls=0;
   production.begin(flash,end);return production.done();
 }
+extern "C" unsigned productionBeginProvisioned(unsigned epoch){
+  const unsigned end=49*Tcb3::Sector;
+  productionBegin(end);production.beginProvisioned(flash,end,epoch);return production.done();
+}
 extern "C" unsigned productionStep(unsigned budget){
   while(budget-- && !production.done()){
     const uint32_t before=readCalls,statusBefore=exportStatusPolls;

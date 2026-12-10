@@ -7,6 +7,7 @@
 // only for the reusable RECORD RESET epoch mechanism (see docs/fast-record-reset.md).
 namespace Tcb3 {
 constexpr uint32_t End=0xFFF000, Sector=4096, Page=256;
+constexpr uint32_t ProvisionedRecordingStart=3*Sector;
 constexpr uint32_t Header=0x33485054, Data=0x33445054, Footer=0x33455054;
 constexpr uint32_t ResetMagic=0x33525054; // "TPR3": reset marker page at address 0.
 constexpr unsigned Fragment=216, MetadataBytes=160;
@@ -51,6 +52,7 @@ void metadata(uint8_t*,uint64_t startUs); // Declared target rates; availability
 class Store {
 public:
   void begin(Port,uint32_t nowMs);
+  void beginProvisioned(Port,uint32_t nowMs,uint32_t epoch);
   bool cancelScan();
   void halt(const char* why); // Fault-lock; releases any held CS, never retries.
   void update(uint32_t nowMs);
@@ -64,7 +66,8 @@ public:
   uint32_t freeDataPages() const;
   uint32_t initialAddress() const {return recoveredStart;}
   // Lowest address a session may use. A valid reset marker owns sector 0, so sessions begin at sector 1.
-  uint32_t floor() const {return Tcb3Test::Reusable && epoch?Sector:Tcb3Test::WriteStart;}
+  uint32_t floor() const {return provisioned?ProvisionedRecordingStart:
+    Tcb3Test::Reusable && epoch?Sector:Tcb3Test::WriteStart;}
   uint32_t resetEpoch() const {return epoch;}
   Stats stats{};
   const char* error=nullptr;
@@ -77,7 +80,7 @@ private:
   unsigned blankAt=0,pageIndex=1,length=0,offset=0,fragment=0,checkAt=0;
   unsigned io=0,ioOffset=0,recoveredStart=0,verifyAt=0;
   uint32_t verifyCrc=0xffffffffU;
-  bool releasePending=false,scanned=false,transferring=false,sector0Blank=false;
+  bool releasePending=false,scanned=false,transferring=false,sector0Blank=false,provisioned=false;
   uint32_t epoch=0;unsigned scanStep=0;
   void endEpochScan();
   void fail(const char*,bool incomplete=false);
@@ -93,6 +96,7 @@ private:
 class Export {
 public:
   void begin(Port);
+  void beginProvisioned(Port,uint32_t epoch,uint32_t firstAddress,uint32_t endAddress);
   bool beginSession(Port,uint32_t session,uint32_t firstAddress,uint32_t endAddress);
   void update();
   const uint8_t* output(unsigned& n) const {n=ready?packetSize:0;return ready?packet:nullptr;}
@@ -118,6 +122,7 @@ struct ManifestEntry {
 class Manifest {
 public:
   void begin(Port,uint32_t firstAddress,uint32_t endAddress);
+  void beginProvisioned(Port,uint32_t firstAddress,uint32_t endAddress,uint32_t epoch);
   void update();
   bool done() const {return phase==Phase::Done || phase==Phase::Fault;}
   bool failed() const {return phase==Phase::Fault;}

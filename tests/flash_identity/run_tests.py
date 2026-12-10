@@ -4,6 +4,8 @@ from pathlib import Path
 sys.dont_write_bytecode=True
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tcb3'))
 from native import Native,compile
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'reusable'))
+from storage_fixture import provisioned_fixture
 elf=compile('tests/flash_identity/harness.cpp','flash-identity-tests',('tests/flash_write',))
 names=['full repeated raw capture and transaction framing','BUSY refuses further reads','WEL preserved and refuses further reads',
        'unavailable status','USB backpressure','capture cancelled when OBS starts','request refused during OBS',
@@ -48,7 +50,7 @@ elf=compile('tests/flash_identity/reusable.cpp','flash-compat-reusable',
     ('tests/recording','tests/flash_write','lib/TinyGPSPlus/src'),
     (ROOT/'lib/TinyGPSPlus/src/TinyGPS++.cpp',))
 m=Native(elf);m.call('reusableInit')
-seed=(ROOT/'tests/reusable/fixtures/physical-three-sessions.bin').read_bytes()
+seed=provisioned_fixture((ROOT/'tests/reusable/fixtures/physical-three-sessions.bin').read_bytes())
 m.m.mem_write(m.s['SPI'],seed);m.call('useWinbond')
 result=m.call('reusableCase',9,limit=4000000000)
 assert result==0,('Winbond reusable session',result)

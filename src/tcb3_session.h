@@ -24,6 +24,9 @@ bool handleCommand(const char*);
 bool startFromButton();
 uint32_t freeSectors();
 bool guardCommand(const char*);
+bool provisionedStorageReady();
+bool legacyStorageReadable();
+const char* storageStateName();
 void observation(unsigned kind);
 void noteMissed(uint32_t);
 #if TACTICPOD_BLE
@@ -64,6 +67,9 @@ inline bool takeCleanCompletion(){return false;}
 inline bool startFromButton(){return false;}
 inline uint32_t freeSectors(){return 0;}
 inline bool guardCommand(const char*){return false;}
+inline bool provisionedStorageReady(){return false;}
+inline bool legacyStorageReadable(){return true;}
+inline const char* storageStateName(){return "disabled";}
 inline void observation(unsigned){}
 inline void noteMissed(uint32_t){}
 inline bool handleCommand(const char* p){

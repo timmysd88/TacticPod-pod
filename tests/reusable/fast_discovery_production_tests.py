@@ -121,6 +121,31 @@ damaged = bytearray(SEED)
 damaged[:16] = b'UNKNOWN-FORMAT!!'
 parity(image(damaged), 'ambiguous metadata')
 
+epoch=0x12345000
+floor=3*SECTOR
+source=SEED[0xb000:0x39000]
+provisioned=bytearray(b'\xff'*FLASH)
+provisioned[floor:floor+len(source)]=source
+session_id=floor//SECTOR+1
+for at in range(floor,floor+len(source),PAGE):
+    page=bytearray(provisioned[at:at+PAGE])
+    if page==b'\xff'*PAGE:continue
+    if page[:4] in (b'TPH3',b'TPD3',b'TPE3'):
+        struct.pack_into('<I',page,4,session_id)
+        if page[:4]==b'TPH3':struct.pack_into('<I',page,120,epoch)
+        seal(page)
+        provisioned[at:at+PAGE]=page
+m=Native(ELF)
+m.put('nor',bytes(provisioned))
+assert not m.call('productionBeginProvisioned',epoch)
+run(m,'productionStep')
+assert m.call('productionResult')==phase4a['COMPLETE'] and m.call('productionCount')==1
+row=rows(m,'productionCount','productionEntry','productionData')[0]
+assert row[0:4]==(session_id,epoch,floor,46),row[:4]
+assert m.word('readCalls') and m.word('writeCalls')==0
+assert m.word('readBytes') and m.get('nor',FLASH)==bytes(provisioned)
+print('PASS: provisioned BLE discovery starts at 0x003000, excludes metadata/stale sectors, and uses authoritative epoch')
+
 for argument in sys.argv[1:]:
     raw = Path(argument).read_bytes()
     reconstructed, issues = phase4a['decode_packets'](raw)

@@ -2,6 +2,9 @@
 #include "device_identity.h"
 #if TACTICPOD_TCB3_FLASH_ENABLED
 #include "tcb3_store.h"
+#include "recording_storage_authority.h"
+#include "recording_storage_init.h"
+#include "reset_markers.h"
 #include "compact_recorder.h"
 #include "monotonic_clock.h"
 #include "recorder.h"
@@ -22,6 +25,9 @@
 namespace {
 namespace TcbDetail {
 Tcb3::Store store;Tcb3::Export dump;
+RecordingStorage::Authority storageAuthority;
+RecordingStorageInit::Engine storageInitializer;
+ResetMarkers::Store markerResetEngine;
 #if TACTICPOD_BLE && TACTICPOD_REUSABLE
 union BleCacheStorage {
   Tcb3::Manifest manifest;
@@ -87,8 +93,15 @@ uint64_t captureLimit(){return uint64_t(sessionSeconds)*1000000;}
 bool timeLimited(){return !sessionUnlimited;}
 bool capReached(uint64_t now){return timeLimited() && now-testStartedUs>=captureLimit();}
 uint64_t deadline(){return finishing?stopUs+60000000:timeLimited()?testStartedUs+captureLimit()+60000000:~0ULL;}
-bool resetting=false,resetArmed=false,resetFailed=false;uint32_t resetArmedAt=0;
-bool mutationBlocked(){return owned || pending || dumping || locked || resetting || Recorder::exclusive();}
+bool resetting=false,resetArmed=false,resetFailed=false,resetAdvanceStarted=false,resetVerifyAuthority=false;
+uint32_t resetArmedAt=0,expectedResetEpoch=0;
+bool storageInitializing=false,storageInitVerifying=false,storageInitArmed=false,storageInitRecovery=false;
+bool legacyScanStarted=false;
+uint64_t storageInitUid=0;uint32_t storageInitFirst=0,storageInitArmedAt=0;
+DeviceIdentity::Id storageDeviceId{};
+bool storageDeviceIdValid=false;
+bool mutationBlocked(){return owned || pending || dumping || locked || resetting || storageInitializing ||
+  storageInitVerifying || Recorder::exclusive();}
 #endif
 constexpr uint32_t kUsbExportReadHz=16000000; // Experimental; restore 4000000 for the verified USB baseline.
 void select(uint32_t hz=1000000){SPI.beginTransaction(SPISettings(hz,MSBFIRST,SPI_MODE0));digitalWrite(2,LOW);}
@@ -151,29 +164,43 @@ bool pageBytes(void*,const uint8_t* p,unsigned n){
 bool endPage(void*){if(!pageOpen)return false;bool full=pageSent==256;deselect();pageOpen=false;return full;}
 void abortPage(void*){if(pageOpen){deselect();pageOpen=false;}}
 #if TACTICPOD_REUSABLE
-Tcb3::Reset resetEngine;
 bool writeEnable(){select();SPI.transfer(6);deselect();return status(nullptr)==2;}
 // Lazy reuse of a stale sector: only while a session owns the flash, never sector 0, only with a reset epoch active.
 bool eraseStale(void*,uint32_t a){
   // Only the exact head sector the store is probing or preparing may be erased; live sectors lie strictly below it.
   const Tcb3::State st=store.state();
-  if(pageOpen || !(owned || pending) || locked || !store.resetEpoch() || (a&4095) || a<Tcb3::Sector || a>=Tcb3Test::WriteEnd ||
+  if(pageOpen || !(owned || pending) || locked || !store.resetEpoch() || (a&4095) ||
+     a<Tcb3::ProvisionedRecordingStart || a>=Tcb3Test::WriteEnd ||
      a!=store.stats.next || (st!=Tcb3::State::Probe && st!=Tcb3::State::Blank))return false;
   if(status(nullptr)!=0 || !FlashSupport::writable() || !writeEnable())return false;
   select();SPI.transfer(0x20);address(a);deselect();return true;
 }
 // Reset primitives touch address 0 only (the marker sector) and only while RECORD RESET is running.
 bool resetErase(void*,uint32_t a){
-  if(pageOpen || !resetting || a!=0)return false;
+  if(pageOpen || !resetting || (a!=0 && a!=Tcb3::Sector))return false;
   if(status(nullptr)!=0 || !FlashSupport::writable() || !writeEnable())return false;
-  select();SPI.transfer(0x20);address(0);deselect();return true;
+  select();SPI.transfer(0x20);address(a);deselect();return true;
 }
 bool resetProgram(void*,uint32_t a,const uint8_t* p,unsigned n){
-  if(pageOpen || !resetting || a!=0 || !n || n>256)return false;
+  if(pageOpen || !resetting || a>=2*Tcb3::Sector || !n || n>256 ||
+     (a&255)+n>Tcb3::Page)return false;
   if(status(nullptr)!=0 || !FlashSupport::writable() || !writeEnable())return false;
-  select();SPI.transfer(2);address(0);for(unsigned i=0;i<n;++i)SPI.transfer(p[i]);deselect();return true;
+  select();SPI.transfer(2);address(a);for(unsigned i=0;i<n;++i)SPI.transfer(p[i]);deselect();return true;
 }
 Tcb3::Port resetPort{nullptr,read,beginPage,pageBytes,endPage,abortPage,status,resetProgram,resetErase};
+bool initializationErase(void*,uint32_t a){
+  if(pageOpen || !storageInitializing || a>=Tcb3::End || (a&(Tcb3::Sector-1)) ||
+     status(nullptr)!=0 || !FlashSupport::writable() || !writeEnable())return false;
+  select();SPI.transfer(0x20);address(a);deselect();return true;
+}
+bool initializationProgram(void*,uint32_t a,const uint8_t* p,unsigned n){
+  if(pageOpen || !storageInitializing || a>=3*Tcb3::Sector || !n || n>Tcb3::Page ||
+     (a&255)+n>Tcb3::Page || status(nullptr)!=0 ||
+     !FlashSupport::writable() || !writeEnable())return false;
+  select();SPI.transfer(2);address(a);for(unsigned i=0;i<n;++i)SPI.transfer(p[i]);deselect();return true;
+}
+Tcb3::Port initializationPort{nullptr,read,beginPage,pageBytes,endPage,abortPage,status,
+                              initializationProgram,initializationErase,readPage};
 Tcb3::Port port{nullptr,read,beginPage,pageBytes,endPage,abortPage,status,nullptr,eraseStale,readPage};
 #else
 Tcb3::Port port{nullptr,read,beginPage,pageBytes,endPage,abortPage,status,nullptr,nullptr,readPage};
@@ -187,6 +214,63 @@ bool storeIdentity(uint32_t* observedId=nullptr){
       return false;
   }
   return true;
+}
+enum class StorageCommand:uint8_t {None,InitArm,InitConfirm,RecoverArm,RecoverConfirm};
+bool parseHex(const char*& p,unsigned digits,uint64_t& value){
+  value=0;
+  for(unsigned i=0;i<digits;++i){
+    const char c=*p++;
+    unsigned n;
+    if(c>='0' && c<='9')n=unsigned(c-'0');
+    else if(c>='a' && c<='f')n=unsigned(c-'a'+10);
+    else if(c>='A' && c<='F')n=unsigned(c-'A'+10);
+    else return false;
+    value=(value<<4)|n;
+  }
+  return true;
+}
+StorageCommand parseStorageCommand(const char* line,uint64_t& uid,uint32_t& first){
+  const char* p=nullptr;StorageCommand command=StorageCommand::None;
+  if(!strncmp(line,"TCB STORAGE INIT CONFIRM ",25)){
+    p=line+25;command=StorageCommand::InitConfirm;
+  }else if(!strncmp(line,"TCB STORAGE RECOVER CONFIRM ",28)){
+    p=line+28;command=StorageCommand::RecoverConfirm;
+  }else if(!strncmp(line,"TCB STORAGE INIT ",17)){
+    p=line+17;command=StorageCommand::InitArm;
+  }else if(!strncmp(line,"TCB STORAGE RECOVER ",20)){
+    p=line+20;command=StorageCommand::RecoverArm;
+  }else return command;
+  uint64_t epoch=0;
+  if(!parseHex(p,16,uid) || *p++!=' ' || !parseHex(p,8,epoch) || *p)return StorageCommand::None;
+  first=uint32_t(epoch);return command;
+}
+#if TACTICPOD_REUSABLE
+bool storageOperationIdle(){
+  return !owned && !pending && !dumping && !locked && !resetting && !storageInitializing &&
+    !storageInitVerifying &&
+    !finishing && !pageOpen && !Recorder::exclusive() && !Recorder::exporting() &&
+    !CompactRecorder::capturing() && !CompactRecorder::stats().inputUsed &&
+    !CompactRecorder::stats().outputReady && !RamObservations::capturing() &&
+    !Recorder::exclusive() && FlashWriteTest::diagnosticsAllowed() &&
+    !GpsReceiver::uartScanBusy()
+#if TACTICPOD_BLE && TACTICPOD_REUSABLE
+    && !bleListing && !bleDownloading && !bleReading && !validating
+#endif
+    ;
+}
+#endif
+const char* authorityName(RecordingStorage::State state){
+  switch(state){
+    case RecordingStorage::State::Checking:return "checking";
+    case RecordingStorage::State::Legacy:return "legacy";
+    case RecordingStorage::State::Unprovisioned:return "unprovisioned";
+    case RecordingStorage::State::Interrupted:return "interrupted";
+    case RecordingStorage::State::Provisioned:return "provisioned";
+    case RecordingStorage::State::Exhausted:return "epoch-exhausted";
+    case RecordingStorage::State::Ambiguous:return "ambiguous";
+    case RecordingStorage::State::Fault:return "fault";
+  }
+  return "unknown";
 }
 #if TACTICPOD_BLE && TACTICPOD_REUSABLE
 Tcb3::Port bleReadOnlyPort(){
@@ -253,6 +337,9 @@ bool bleReadAllowed(){
      Recorder::exclusive() || CompactRecorder::capturing() || !FlashWriteTest::diagnosticsAllowed()){
     bleReport("ownership/admission conflict");return false;
   }
+  if(!Tcb3Session::provisionedStorageReady() && !Tcb3Session::legacyStorageReadable()){
+    bleReport("storage authority unavailable");return false;
+  }
   return true;
 }
 bool bleWakeFlash(){
@@ -274,6 +361,7 @@ bool cacheIdle(){
 void updateManifestCache(unsigned steps,bool sleepAfter){
   if(!steps || manifestCache==ManifestCache::Ready || manifestCache==ManifestCache::Failed ||
      bleListing || bleDownloading || !cacheIdle())return;
+  if(!Tcb3Session::provisionedStorageReady() && !Tcb3Session::legacyStorageReadable())return;
   if(sleepAfter){
     if(!bleWakeFlash()){manifestCache=ManifestCache::Failed;BlePerformance::finishCache(true);return;}
   }else if(manifestCache==ManifestCache::Cold && !storeIdentity()){
@@ -282,7 +370,13 @@ void updateManifestCache(unsigned steps,bool sleepAfter){
   }
   if(manifestCache==ManifestCache::Cold){
     BlePerformance::startCache();
-    if(scannerActive)bleCache.scanner.begin(bleReadOnlyPort(),Tcb3Test::WriteEnd);
+    if(scannerActive){
+      if(Tcb3Session::provisionedStorageReady())
+        bleCache.scanner.beginProvisioned(bleReadOnlyPort(),Tcb3Test::WriteEnd,storageAuthority.epoch());
+      else bleCache.scanner.begin(bleReadOnlyPort(),Tcb3Test::WriteEnd);
+    }else if(Tcb3Session::provisionedStorageReady())
+      bleCache.manifest.beginProvisioned(port,Tcb3::ProvisionedRecordingStart,
+                                       Tcb3Test::WriteEnd,storageAuthority.epoch());
     else bleCache.manifest.begin(port,0,Tcb3Test::WriteEnd);
     manifestCache=ManifestCache::Scanning;
   }
@@ -316,6 +410,10 @@ void storeReport(const char* text,bool includeBusyDetails=false){
   append(" rejected=");number(CompactRecorder::stats().rejected);append(" missed=");number(storeMissed);
   append(" full=");number(s.full);append(" crc=");number(s.crcFailures);append(" incomplete=");number(s.incompleteWrites);
   append(" max_service_us=");number(maxServiceUs);append(" error=");append(store.error?store.error:"none");
+#if TACTICPOD_REUSABLE
+  append(" storage=");append(authorityName(storageAuthority.state()));
+  if(Tcb3Session::provisionedStorageReady()){append(" reset_epoch=");number(storageAuthority.epoch());}
+#endif
   append(" programs=");number(s.programOperations);append(" max_block_ms=");number(s.maxBlockMs);
   if(includeBusyDetails){
     auto flag=[&](const char* name,bool value){append(" ");append(name);append(value?"=1":"=0");};
@@ -339,7 +437,7 @@ void storeReport(const char* text,bool includeBusyDetails=false){
 #if TACTICPOD_REUSABLE
   append(" reusable duration_s=");number(configuredUnlimited?0:sessionSeconds);append(" drain_s=60 lock=");number(locked);
   append(" mode=");append((owned||pending?sessionUnlimited:configuredUnlimited)?"until_stop":"timed");
-  if(s.next>=Tcb3Test::WriteStart && s.next<=Tcb3Test::WriteEnd){append(" free_sectors=");number((Tcb3Test::WriteEnd-s.next)/Tcb3::Sector);}
+  if(s.next>=store.floor() && s.next<=Tcb3Test::WriteEnd){append(" free_sectors=");number((Tcb3Test::WriteEnd-s.next)/Tcb3::Sector);}
 #endif
   line[lineSize++]='\n';
 }
@@ -372,18 +470,48 @@ void begin(bool ready){storeImuReady=ready;
   invalidateBleManifest();
 #endif
 #if TACTICPOD_REUSABLE
+  storageDeviceIdValid=DeviceIdentity::read(storageDeviceId);
+  storageAuthority.begin(port,millis(),storageDeviceIdValid?storageDeviceId.value():0);
+  storageInitArmed=false;storageInitializing=storageInitVerifying=false;
+  resetting=resetAdvanceStarted=resetVerifyAuthority=false;
+  resetFailed=false;legacyScanStarted=false;
   BatteryRuntime::begin();RamObservations::handleCommand("OBS STOP");
 #endif
 }
 bool exclusive(){return pending || owned || dumping || locked
 #if TACTICPOD_REUSABLE
-  || resetting
+  || resetting || storageInitializing || storageInitVerifying
 #endif
   ;}
+bool provisionedStorageReady(){
+#if TACTICPOD_REUSABLE
+  return !resetting && !storageInitializing && !storageInitVerifying &&
+    (storageAuthority.state()==RecordingStorage::State::Provisioned ||
+     storageAuthority.state()==RecordingStorage::State::Exhausted);
+#else
+  return false;
+#endif
+}
+bool legacyStorageReadable(){
+#if TACTICPOD_REUSABLE
+  return !resetting && !storageInitializing && !storageInitVerifying &&
+    (storageAuthority.state()==RecordingStorage::State::Legacy ||
+     storageAuthority.state()==RecordingStorage::State::Unprovisioned);
+#else
+  return true;
+#endif
+}
+const char* storageStateName(){
+#if TACTICPOD_REUSABLE
+  return authorityName(storageAuthority.state());
+#else
+  return "not-applicable";
+#endif
+}
 bool exporting(){return dumping;}
 bool flashOwned(){return pending || owned || dumping || pageOpen
 #if TACTICPOD_REUSABLE
-  || resetting
+  || resetting || storageInitializing || storageInitVerifying
 #endif
   ;}
 // Read-only identity reads need an idle chip. Only after a fault (locked store or failed reset) is the flash
@@ -397,7 +525,9 @@ bool busy(){return pending || owned || dumping || pageOpen || (locked && status(
 bool recording(){return owned && !finishing;}
 bool faulted(){return locked || store.state()==Tcb3::State::Fault || CompactRecorder::stats().fault
 #if TACTICPOD_REUSABLE
-  || resetFailed
+  || resetFailed || storageAuthority.state()==RecordingStorage::State::Ambiguous ||
+     storageAuthority.state()==RecordingStorage::State::Interrupted ||
+     storageAuthority.state()==RecordingStorage::State::Fault
 #endif
   ;}
 bool takeCleanCompletion(){bool completed=cleanCompletionPending;cleanCompletionPending=false;return completed;}
@@ -430,6 +560,65 @@ bool guardCommand(const char* p){
 }
 bool handleCommand(const char* p){
 #if TACTICPOD_REUSABLE
+  uint64_t requestedUid=0;uint32_t requestedFirst=0;
+  const StorageCommand storageCommand=parseStorageCommand(p,requestedUid,requestedFirst);
+  if(storageCommand!=StorageCommand::None || !strncmp(p,"TCB STORAGE",11)){
+    const bool recovery=storageCommand==StorageCommand::RecoverArm ||
+      storageCommand==StorageCommand::RecoverConfirm;
+    const bool confirm=storageCommand==StorageCommand::InitConfirm ||
+      storageCommand==StorageCommand::RecoverConfirm;
+    if(storageCommand==StorageCommand::None){
+      Serial.println("Usage: TCB STORAGE INIT|RECOVER [CONFIRM] <16-hex-device-id> <8-hex-first-epoch>");
+      return true;
+    }
+    if(!Serial){storageInitArmed=false;return true;}
+    if(!requestedFirst || requestedFirst>0xfffffffeU-(ResetMarkers::RangeSize-1)){
+      storageInitArmed=false;storeReport("REFUSED: invalid 10,000-epoch range");return true;
+    }
+    if(!storageDeviceIdValid || !DeviceIdentity::read(storageDeviceId) ||
+       storageDeviceId.value()!=requestedUid){
+      storageInitArmed=false;storeReport("REFUSED: device ID does not match this pod");return true;
+    }
+    if(!confirm){
+      if(!storageOperationIdle()){
+        storageInitArmed=false;storeReport("REFUSED: recorder, download, validation or flash operation active");return true;
+      }
+      const RecordingStorage::State state=storageAuthority.state();
+      if(recovery ? state!=RecordingStorage::State::Interrupted :
+          (state!=RecordingStorage::State::Legacy && state!=RecordingStorage::State::Unprovisioned)){
+        storageInitArmed=false;storeReport(recovery?"REFUSED: no recoverable interrupted provisioning":
+          "REFUSED: storage is not eligible for initial provisioning");return true;
+      }
+      storageInitArmed=true;storageInitRecovery=recovery;storageInitUid=requestedUid;
+      storageInitFirst=requestedFirst;storageInitArmedAt=millis();
+      Serial.println(recovery?
+        "WARNING: recovery will erase recording sectors; it must use the original device ID and epoch range.":
+        "WARNING: provisioning erases all recordings and writes a permanent reset namespace.");
+      Serial.println("No storage has changed. Repeat the exact command with CONFIRM within 30 seconds.");
+      return true;
+    }
+    const bool armed=storageInitArmed && storageInitRecovery==recovery &&
+      storageInitUid==requestedUid && storageInitFirst==requestedFirst &&
+      uint32_t(millis()-storageInitArmedAt)<=30000;
+    storageInitArmed=false;
+    if(!armed){storeReport("REFUSED: arm the identical storage command, then CONFIRM within 30 s");return true;}
+    if(!storageOperationIdle() || !storeIdentity() || !FlashSupport::writable()){
+      storeReport("REFUSED: flash or runtime ownership is not idle");return true;
+    }
+    const RecordingStorage::State state=storageAuthority.state();
+    if(recovery ? (state!=RecordingStorage::State::Interrupted ||
+                   requestedFirst!=storageAuthority.transactionFirst()) :
+        (state!=RecordingStorage::State::Legacy && state!=RecordingStorage::State::Unprovisioned)){
+      storeReport("REFUSED: storage state changed or provisioned range mismatch");return true;
+    }
+    storageInitializing=true;storageInitVerifying=false;
+    storageInitializer.begin(initializationPort,millis(),true,true,storageDeviceId.value(),
+                             requestedUid,requestedFirst,recovery);
+    if(storageInitializer.result()!=RecordingStorageInit::Result::Working){
+      storageInitializing=false;storeReport("FAULT: storage initialization refused");
+    }else storeReport(recovery?"STORAGE RECOVERY started":"STORAGE INITIALIZATION started");
+    return true;
+  }
   if(!strncmp(p,"BAT ",4)){
     if(strcmp(p,"BAT STATUS") && (mutationBlocked() || CompactRecorder::capturing())){
       storeReport("REFUSED: battery config while busy");return true;
@@ -452,6 +641,9 @@ bool handleCommand(const char* p){
     resetArmed=false;
     if(mutationBlocked() || CompactRecorder::capturing() || RamObservations::capturing() || Recorder::exclusive() ||
        !FlashWriteTest::diagnosticsAllowed() || GpsReceiver::uartScanBusy()){storeReport("REFUSED: reset while busy");return true;}
+    if(confirm && !provisionedStorageReady()){
+      storeReport("REFUSED: RECORD RESET requires provisioned, authoritative reset metadata");return true;
+    }
     if(!storeIdentity()){storeReport("REFUSED: reset JEDEC/status");return true;}
     if(!confirm){
       resetArmed=true;resetArmedAt=millis();
@@ -464,7 +656,9 @@ bool handleCommand(const char* p){
 #if TACTICPOD_BLE
     invalidateBleManifest();
 #endif
-    resetting=true;resetFailed=false;resetEngine.begin(resetPort,millis());
+    resetting=true;resetFailed=false;resetAdvanceStarted=resetVerifyAuthority=false;
+    expectedResetEpoch=storageAuthority.epoch();
+    markerResetEngine.begin(resetPort,millis());
     storeReport("RESET started; flash busy until complete");return true;
   }
 #endif
@@ -472,6 +666,18 @@ bool handleCommand(const char* p){
   if(!strcmp(p,"TCB STATUS")){storeReport("STATUS");return true;}
   if(!strcmp(p,"TCB STOP")){stop(Tcb3::Reason::Clean);storeReport("STOP requested");return true;}
   if(strcmp(p,"TCB START") && strcmp(p,"TCB READ")){storeReport("commands: START STOP STATUS READ");return true;}
+#if TACTICPOD_REUSABLE
+  const RecordingStorage::State authorityState=storageAuthority.state();
+  if(authorityState==RecordingStorage::State::Checking ||
+     authorityState==RecordingStorage::State::Interrupted ||
+     authorityState==RecordingStorage::State::Ambiguous ||
+     authorityState==RecordingStorage::State::Fault || resetFailed){
+    storeReport("REFUSED: storage authority is not available");return true;
+  }
+  if(!strcmp(p,"TCB START") && !provisionedStorageReady()){
+    storeReport("REFUSED: recording requires completed storage provisioning");return true;
+  }
+#endif
 #if TACTICPOD_BLE
   if(BleRuntime::active()){storeReport("REFUSED: Bluetooth Mode active",true);return true;}
 #endif
@@ -488,7 +694,14 @@ bool handleCommand(const char* p){
   if(!storeIdentity()){storeReport(Tcb3Test::Enabled?"REFUSED: identity/status":"REFUSED: JEDEC");return true;}
   if(!strcmp(p,"TCB READ")){
     if(CompactRecorder::capturing()){storeReport("REFUSED: COMP capture active");return true;}
-        dump.begin(port);exportSent=0;dumping=true;if(!lineAt)lineSize=0;return true; // A partly sent line is finished first.
+#if TACTICPOD_REUSABLE
+    if(provisionedStorageReady())
+      dump.beginProvisioned(port,storageAuthority.epoch(),Tcb3::ProvisionedRecordingStart,Tcb3Test::WriteEnd);
+    else dump.begin(port);
+#else
+    dump.begin(port);
+#endif
+    exportSent=0;dumping=true;if(!lineAt)lineSize=0;return true; // A partly sent line is finished first.
   }
   auto c=CompactRecorder::stats();
   if((Tcb3Test::Enabled && testUsed) || (Tcb3Test::Guarded && RamObservations::capturing())){
@@ -507,7 +720,13 @@ bool handleCommand(const char* p){
   waitingGps=true;gpsWaitAt=millis();pending=true;
   storeReport("START waiting for fresh GPS RAM readback; no capture/writes");return true;
 #else
-  pending=true;store.begin(port,millis());storeReport("START scanning; no auto resume");return true;
+  pending=true;
+#if TACTICPOD_REUSABLE
+  store.beginProvisioned(port,millis(),storageAuthority.epoch());
+#else
+  store.begin(port,millis());
+#endif
+  storeReport("START scanning; no auto resume");return true;
 #endif
 }
 bool startFromButton(){
@@ -576,6 +795,8 @@ bool bleBeginValidation(uint32_t id,uint32_t epoch){
     }
   }
   if(!selected || !selected->provisional || !selected->metadata.sectorCount ||
+     (Tcb3Session::provisionedStorageReady() &&
+      selected->metadata.firstAddress<Tcb3::ProvisionedRecordingStart) ||
      uint64_t(selected->metadata.firstAddress)+uint64_t(selected->metadata.sectorCount)*Tcb3::Sector>Tcb3Test::WriteEnd)
     return false;
   selectedProvisional=selected->metadata;
@@ -657,6 +878,8 @@ bool bleBeginSession(uint32_t id,uint32_t epoch){
     if(candidate && candidate->sessionId==id && candidate->resetEpoch==epoch){selected=candidate;break;}
   }
   if(!selected || (selected->flags&3U)!=3U || !selected->sectorCount ||
+     (Tcb3Session::provisionedStorageReady() &&
+      selected->firstAddress<Tcb3::ProvisionedRecordingStart) ||
      uint64_t(selected->firstAddress)+uint64_t(selected->sectorCount)*Tcb3::Sector>Tcb3Test::WriteEnd)
     return false;
   const uint32_t end=selected->firstAddress+selected->sectorCount*Tcb3::Sector;
@@ -682,18 +905,84 @@ void bleCancel(){
 #endif
 void update(bool allow){
 #if TACTICPOD_REUSABLE
+  if(storageInitializing){
+    if(allow){
+      storageInitializer.update(millis());
+      const RecordingStorageInit::Result result=storageInitializer.result();
+      if(result!=RecordingStorageInit::Result::Working){
+        storageInitializing=false;storageInitVerifying=true;
+        storageAuthority.begin(port,millis(),storageDeviceIdValid?storageDeviceId.value():0);
+        storeReport(result==RecordingStorageInit::Result::Complete?
+          "STORAGE transaction committed; verifying authority":"FAULT: storage initialization interrupted or failed");
+      }
+    }
+    flushLine();return;
+  }
   if(resetting){
     if(allow){
-      resetEngine.update(millis());
-      if(resetEngine.done()){
-        resetting=false;storeReport("RESET complete; recordings hidden, storage restarts at sector 1");
-        Recorder::begin(storeImuReady); // Refresh the legacy scan so RECORD READ reflects the reset.
-      }else if(resetEngine.failed()){
-        resetting=false;resetFailed=true;storeReport("FAULT: reset incomplete; recordings fail closed, repeat RECORD RESET");
+      if(resetVerifyAuthority){
+        for(unsigned i=0;i<4 && storageAuthority.state()==RecordingStorage::State::Checking;++i)
+          storageAuthority.update(millis());
+        const RecordingStorage::State state=storageAuthority.state();
+        if(state!=RecordingStorage::State::Checking){
+          const bool valid=(state==RecordingStorage::State::Provisioned ||
+                            state==RecordingStorage::State::Exhausted) &&
+                           storageAuthority.epoch()==expectedResetEpoch+1;
+          resetting=false;resetVerifyAuthority=false;resetFailed=!valid;
+          if(valid){
+#if TACTICPOD_BLE
+            invalidateBleManifest();
+#endif
+            storeReport("RESET complete; redundant marker epoch advanced");
+            Recorder::begin(storeImuReady);
+          }else storeReport("FAULT: reset authority verification failed");
+        }
+      }else{
+        markerResetEngine.update(millis());
+        const ResetMarkers::Result result=markerResetEngine.result();
+        if(!resetAdvanceStarted){
+          if(result==ResetMarkers::Result::Fault || result==ResetMarkers::Result::Uninitialized){
+            resetting=false;resetFailed=true;storeReport("FAULT: reset marker authority unavailable");
+          }else if(result==ResetMarkers::Result::Ready){
+            if(markerResetEngine.epoch()!=expectedResetEpoch ||
+               !markerResetEngine.advance(millis())){
+              resetting=false;resetFailed=true;storeReport("FAULT: reset epoch advance refused");
+            }else resetAdvanceStarted=true;
+          }else if(result==ResetMarkers::Result::Exhausted){
+            resetting=false;resetFailed=true;storeReport("FAULT: reset epoch range exhausted");
+          }
+        }else if(result==ResetMarkers::Result::Ready || result==ResetMarkers::Result::Exhausted){
+          if(markerResetEngine.epoch()!=expectedResetEpoch+1){
+            resetting=false;resetFailed=true;storeReport("FAULT: reset epoch progression mismatch");
+          }else{
+            storageAuthority.begin(port,millis(),storageDeviceId.value());
+            resetVerifyAuthority=true;
+          }
+        }else if(result==ResetMarkers::Result::Fault){
+          resetting=false;resetFailed=true;storeReport("FAULT: reset interrupted; storage authority locked");
+        }
       }
     }
     flushLine();
     return;
+  }
+  if(storageAuthority.state()==RecordingStorage::State::Checking && allow && !pageOpen &&
+     !owned && !pending && !dumping && !Recorder::recording() && !Recorder::exporting() &&
+     FlashWriteTest::diagnosticsAllowed()){
+    for(unsigned i=0;i<4 && storageAuthority.state()==RecordingStorage::State::Checking;++i)
+      storageAuthority.update(millis());
+    const RecordingStorage::State state=storageAuthority.state();
+    if((state==RecordingStorage::State::Legacy || state==RecordingStorage::State::Unprovisioned) &&
+       !legacyScanStarted){
+      legacyScanStarted=true;Recorder::begin(storeImuReady);
+    }
+    if(storageInitVerifying && state!=RecordingStorage::State::Checking){
+      storageInitVerifying=false;
+      if((state==RecordingStorage::State::Provisioned || state==RecordingStorage::State::Exhausted) &&
+         storageAuthority.epoch()==storageInitFirst){
+        storeReport("STORAGE INITIALIZATION COMPLETE");
+      }else storeReport("FAULT: provisioning did not establish authoritative storage");
+    }
   }
 #endif
   if(!locked)stopIfFull();
@@ -703,7 +992,8 @@ void update(bool allow){
   if(waitingGps && !pending)waitingGps=false;
   if(waitingGps) {
     if(GpsReceiver::recordingReady()) {
-      waitingGps=false;store.begin(port,millis());storeReport("START GPS verified; scanning");
+      waitingGps=false;store.beginProvisioned(port,millis(),storageAuthority.epoch());
+      storeReport("START GPS verified; scanning");
     } else if(GpsReceiver::preparationFailed() || uint32_t(millis()-gpsWaitAt)>=90000) {
       waitingGps=false;pending=false;storeReport("REFUSED: GPS profile unverified; no recording");
       FieldTrace::note(FieldTrace::Kind::GpsFailed,millis());

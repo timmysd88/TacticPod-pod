@@ -60,7 +60,10 @@ void cycle(){
   TCB_SIM_CYCLE_HOOK();
 #endif
   loop();if(drainDiagnosticQueues)drainObserved();advanceUs(100);}
-void waitIdle(){for(unsigned n=0;n<200000 && Recorder::exclusive();++n)cycle();}
+void waitIdle(){
+  for(unsigned n=0;n<200000 && (Recorder::exclusive() ||
+      !strcmp(Tcb3Session::storageStateName(),"checking"));++n)cycle();
+}
 extern "C" unsigned integration(unsigned scenario){
   using namespace TcbDetail;
   memset(SPI.memory,255,sizeof(SPI.memory));memset(SPI.finalSector,255,sizeof(SPI.finalSector));

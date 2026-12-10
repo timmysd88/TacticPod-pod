@@ -28,8 +28,14 @@ bool Store::read(uint32_t a,uint8_t* p,unsigned n){
 void Store::begin(Port p,uint32_t now){
   if(transferring)port.abortPage(port.context);
   port=p;stats=Stats{};error=nullptr;stage=State::Scan;scan=0;started=now;block=nullptr;io=0;releasePending=false;scanned=false;transferring=false;
-  epoch=0;scanStep=0;sector0Blank=false;
+  epoch=0;scanStep=0;sector0Blank=false;provisioned=false;
   if(Tcb3Test::Append || Tcb3Test::Reusable)blankAt=0;
+}
+void Store::beginProvisioned(Port p,uint32_t now,uint32_t currentEpoch){
+  begin(p,now);
+  if(!currentEpoch){fail("provisioned storage epoch unavailable");return;}
+  provisioned=true;epoch=currentEpoch;scan=ProvisionedRecordingStart;
+  stats.next=ProvisionedRecordingStart;scanStep=1;
 }
 bool Store::cancelScan(){if(stage!=State::Scan && stage!=State::Probe)return false;stage=State::Idle;scanned=false;return true;}
 void Store::endEpochScan(){stage=State::Probe;blankAt=0;}
@@ -315,6 +321,12 @@ void Export::begin(Port p){
   port=p;at=sequence=pageIndex=offset=phase=0;epoch=probeAt=sessionId=0;sessionEnd=End;
   ready=ended=selected=fault=false;opening=true;sessionOnly=false;
 }
+void Export::beginProvisioned(Port p,uint32_t currentEpoch,uint32_t firstAddress,uint32_t end){
+  begin(p);
+  if(!currentEpoch || firstAddress<ProvisionedRecordingStart || firstAddress>=end ||
+     end>End || firstAddress%Sector || end%Sector){fault=ended=true;return;}
+  epoch=currentEpoch;at=firstAddress;sessionEnd=end;phase=2;
+}
 bool Export::beginSession(Port p,uint32_t id,uint32_t first,uint32_t end){
   begin(p);
   if(!id || first>=end || end>End || first%Sector || end%Sector){fault=ended=true;return false;}
@@ -426,6 +438,13 @@ void Manifest::begin(Port p,uint32_t firstAddress,uint32_t end){
   sessionOpen=blockOpen=tooMany=false;error=nullptr;
   if(!port.read || !port.status || firstAddress>=end || end>End ||
      firstAddress%Sector || end%Sector){fail("manifest range");return;}
+}
+void Manifest::beginProvisioned(Port p,uint32_t firstAddress,uint32_t end,uint32_t currentEpoch){
+  begin(p,firstAddress,end);
+  if(done() || !currentEpoch || firstAddress<ProvisionedRecordingStart){
+    fail("provisioned manifest range");return;
+  }
+  resetEpoch=currentEpoch;phase=Phase::EpochProbe;
 }
 void Manifest::fail(const char* why){error=why;phase=Phase::Fault;}
 bool Manifest::readPageSlice(){

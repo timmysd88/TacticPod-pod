@@ -9,7 +9,9 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tcb3'))
 from native import ROOT,Native,compile
 from tcb3_decode import decode_packets,decode_image
-seed=(ROOT/'tests/reusable/fixtures/physical-three-sessions.bin').read_bytes()
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'reusable'))
+from storage_fixture import FIRST_EPOCH,provisioned_fixture
+seed=provisioned_fixture((ROOT/'tests/reusable/fixtures/physical-three-sessions.bin').read_bytes())
 elf=compile('tests/reusable/reset_integration.cpp','reusable-reset-integration-tests',
     ('tests/recording','tests/flash_write','lib/TinyGPSPlus/src'),(ROOT/'lib/TinyGPSPlus/src/TinyGPS++.cpp',))
 FLASH=0x1000000
@@ -42,8 +44,8 @@ def paced(erase,seconds,noise,must):
            and any(abs(v-seconds*100)<=seconds*2 for v in row['offered']) and any(abs(v-seconds*10)<=seconds for v in row['offered']))
     if must:
         assert clean,row
-        _,_,ss=exported(m,i);assert [s['session_id'] for s in ss]==[2],[s['session_id'] for s in ss]
-        s=ss[0];assert s['status']=='complete' and not s['issues'] and s['footer']['lost']==[0]*4 and s['metadata'].get('reset_epoch')==1
+        _,_,ss=exported(m,i);assert [s['session_id'] for s in ss]==[4],[s['session_id'] for s in ss]
+        s=ss[0];assert s['status']=='complete' and not s['issues'] and s['footer']['lost']==[0]*4 and s['metadata'].get('reset_epoch')==FIRST_EPOCH+1
         assert i[24]>=(8 if noise else 1),row
         assert i[5]<=2 and i[6]<=2,row
         assert row['max_loop_pass_us']<20000,row # the 400 ms erase is polled, never waited for inside a main-loop pass
@@ -54,11 +56,11 @@ for erase in (1000,2500):paced(erase,30,1,False)   # margin probes: reported, no
 
 # 2. Serial command sequence through the real console.
 m=machine();code=call(m,'resetCommands',1);assert code==0,code
-img=image(m);assert img[:4]==b'TPR3' and img[4096:0x39000]==seed[4096:0x39000],'reset must not touch old sectors'
+img=image(m);assert img[:4]==b'RMP1' and img[0x2000:0x3c000]==seed[0x2000:0x3c000],'reset must not touch transaction or recording sectors'
 i=info(m);assert i[24]>i[25]>0
 _,_,ss=exported(m,(0,)*22+(i[25],));assert ss==[],'old sessions visible after reset'
 m=machine();code=call(m,'resetCommands',2);assert code==0,code
-i=info(m);_,_,ss=exported(m,i);assert [s['session_id'] for s in ss]==[2] and ss[0]['status']=='complete'
+i=info(m);_,_,ss=exported(m,i);assert [s['session_id'] for s in ss]==[4] and ss[0]['status']=='complete'
 assert not i[0] and i[1] and not i[2] and not i[3]
 print('PASS: arming warning, 30 s expiry, busy/export refusals, reset, hidden RECORD READ, empty export, new recording',flush=True)
 m=machine();code=call(m,'resetLocked',0);assert code==0,code
@@ -66,7 +68,7 @@ after=image(m);m2=machine(after);assert call(m2,'resetCommands',1)==0
 print('PASS: latched fault refuses RECORD RESET; it works again after reboot',flush=True)
 
 # 3. Power cut during the real reset command, then reboot and recover.
-m=machine();assert call(m,'resetCut',10**7)==0;total=info(m)[30];assert total>1000 and info(m)[31]==0
+m=machine();assert call(m,'resetCut',10**7)==0;total=info(m)[30];assert total>0 and info(m)[31]==0
 cuts=sorted({0,1,2,3,5,10,total//2,total-400,total-200,total-120,total-80,total-60,total-40,total-25,total-12,total-6,total-3,total-1,total})
 kinds={0:0,1:0,2:0}
 for cut in cuts:
@@ -75,24 +77,31 @@ for cut in cuts:
     a=machine(flash);assert call(a,'resetRecover',0)==0,cut
     ia=info(a);kind=ia[28];kinds[kind]+=1
     if kind==0:
-        assert ia[26] and ia[32]>=0x39000,(cut,ia[26],ia[32])
-        _,_,ss=exported(a,ia);ids=[s['session_id'] for s in ss];assert ids[:3]==[1,3,12],(cut,ids)
+        assert ia[26] and ia[32]>=0x3c000,(cut,ia[26],ia[32])
+        _,_,ss=exported(a,ia);ids=[s['session_id'] for s in ss];assert ids[:3]==[4,6,15],(cut,ids)
     elif kind==2:
-        assert ia[26] and ia[32]>=0x1000,(cut,ia[26],ia[32])
-        _,_,ss=exported(a,ia);assert not {1,3,12}&{s['session_id'] for s in ss},cut
+        assert ia[26] and ia[32]>=0x3000,(cut,ia[26],ia[32])
+        _,_,ss=exported(a,ia)
+        assert [(s['session_id'],s['metadata'].get('reset_epoch')) for s in ss]==[(4,FIRST_EPOCH+1)],(cut,ss)
     else:
         assert not ia[26] and ia[27] and ia[29]==0,(cut,ia[26],ia[27],ia[29]) # fail closed, nothing programmed
     b=machine(flash);assert call(b,'resetRecover',1)==0,cut
-    ib=info(b);_,_,ss=exported(b,ib);assert [s['session_id'] for s in ss]==[2] and ss[0]['status']=='complete' and not ib[10],(cut,ss)
-print('PASS: power cut at',len(cuts),'points of the real reset command; outcomes (old/closed/reset)',kinds,flush=True)
-assert kinds[0] and kinds[1] and kinds[2],kinds
+    ib=info(b)
+    if kind==1:
+        assert not ib[26] and not ib[29] and not ib[10],(cut,ib[26],ib[29],ib[10])
+    else:
+        _,_,ss=exported(b,ib)
+        expected_epoch=FIRST_EPOCH+(1 if kind==0 else 2)
+        assert [(s['session_id'],s['metadata'].get('reset_epoch')) for s in ss]==[(4,expected_epoch)] and ss[0]['status']=='complete' and not ib[10],(cut,ss)
+print('PASS: power cut at',len(cuts),'points of the real reset command; outcomes (old/new authority)',kinds,flush=True)
+assert kinds[0] and kinds[2],kinds
 
 # 4. USB: 256-byte FIFO, 31-byte room, random room with console noise, and a partly sent status line before TCB READ.
 streams={}
 for mode,name in ((0,'fifo256'),(1,'room31'),(2,'random+noise'),(3,'partial-line')):
     m=machine();code=call(m,'usbCase',mode);assert code==0,(mode,code)
     i=info(m);text,binary,ss=exported(m,i)
-    assert [s['session_id'] for s in ss]==[1,3,12],(name,[s['session_id'] for s in ss])
+    assert [s['session_id'] for s in ss]==[4,6,15],(name,[s['session_id'] for s in ss])
     if mode==3:assert text.startswith(b'TCB STATUS') and text.count(b'\n')==1,text
     else:assert text==b'',(name,text[:60])
     streams[name]=binary

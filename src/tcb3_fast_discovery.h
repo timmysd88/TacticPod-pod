@@ -11,6 +11,7 @@ struct Candidate {
 class Scanner {
 public:
   void begin(Tcb3::Port port, uint32_t end);
+  void beginProvisioned(Tcb3::Port port,uint32_t end,uint32_t epoch);
   // The caller must own an awake, idle flash, grant its service budget and restart after mutation.
   void update(bool allow);
   Result result() const { return outcome; }

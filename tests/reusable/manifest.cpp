@@ -44,6 +44,13 @@ extern "C" unsigned manifestBegin(uint32_t end){
   manifest.begin(flash,0,end);
   return manifest.failed();
 }
+extern "C" unsigned manifestBeginProvisioned(uint32_t epoch){
+  manifest.beginProvisioned(flash,3*Tcb3::Sector,49*Tcb3::Sector,epoch);return manifest.failed();
+}
+extern "C" unsigned manifestBeginProvisionedFull(uint32_t epoch){
+  manifest.beginProvisioned(flash,Tcb3::ProvisionedRecordingStart,Tcb3Test::WriteEnd,epoch);
+  return manifest.failed();
+}
 extern "C" unsigned manifestUpdate(unsigned count){
   while(count-- && !manifest.done())manifest.update();
   return manifest.done();
@@ -83,6 +90,9 @@ extern "C" unsigned exportEntry(uint32_t index){
 extern "C" unsigned exportAllBegin(){
   exporter.begin(flash);
   return 0;
+}
+extern "C" unsigned exportAllBeginProvisioned(uint32_t epoch){
+  exporter.beginProvisioned(flash,epoch,3*Tcb3::Sector,49*Tcb3::Sector);return exporter.failed();
 }
 extern "C" unsigned exportStep(){
   exporter.update();

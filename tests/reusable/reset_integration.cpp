@@ -85,7 +85,7 @@ extern "C" unsigned resetPaced(unsigned){
   SerialConsole::handleCommand("RECORD RESET CONFIRM");
   if(!resetting)return 2;
   unsigned n=0;for(;n<4000000 && resetting;++n)cycle();
-  if(resetting || !has("RESET complete") || SPI.violations || memcmp(SPI.memory,"TPR3",4))return 3;
+  if(resetting || !has("RESET complete") || SPI.violations || memcmp(SPI.memory,"RMP1",4))return 3;
   resetInfo[30]=n;resetInfo[31]=SPI.erases;
   waitIdle();duration(seconds);
   if(!startRecording())return 4;
@@ -113,7 +113,7 @@ extern "C" unsigned resetCommands(unsigned stage){
   if(!has("REFUSED")){return 5;}
   if(has("WARNING") || resetArmed)return 25;
   SerialConsole::handleCommand("RECORD RESET CONFIRM");run(5);
-  if(resetting || memcmp(SPI.memory,"TPH3",4))return 6;
+  if(resetting || memcmp(SPI.memory,"RMP1",4) || memcmp(SPI.memory+0x3000,"TPH3",4))return 6;
   if(!feed(3))return 7;
   run(100);waitIdle();
   // Busy: an export in flight swallows commands entirely and does not arm.
@@ -135,12 +135,11 @@ extern "C" unsigned resetCommands(unsigned stage){
   if(pending || owned || !has("REFUSED"))return 12; // The store is not usable while the reset owns the flash.
   unsigned n=0;for(;n<4000000 && resetting;++n)cycle();
   run(10);
-  if(resetting || !has("RESET complete") || SPI.violations || memcmp(SPI.memory,"TPR3",4))return 13;
+  if(resetting || !has("RESET complete") || SPI.violations || memcmp(SPI.memory,"RMP1",4))return 13;
   for(unsigned a=0xfff000;a<0x1000000;++a)if(SPI.memory[a]!=0xa5)return 14;
   waitIdle();clearOutput();SerialConsole::handleCommand("RECORD READ");run(10);
-  unsigned lines=0;const char* end=strstr(Serial.output,"END_RECORD_CSV");
-  if(end)for(const char* c=Serial.output;c<end;++c)if(*c=='\n')++lines;
-  if(!end || lines!=2)return 15; // Header only: V1 export is hidden once a marker exists.
+  if(!has("RECORD READ refused: legacy export is disabled by storage authority") ||
+     has("END_RECORD_CSV"))return 15;
   if(!exportAll())return 16;
   resetInfo[25]=usbSize;
   if(stage>=2){
@@ -175,13 +174,28 @@ extern "C" unsigned resetCut(unsigned cut){
 // Reboot after a cut. mode 0 classifies the flash by attempting a normal start; mode 1 recovers with a repeated reset.
 extern "C" unsigned resetRecover(unsigned mode){
   bootDevice();noiseEnabled=0;
-  const unsigned kind=!memcmp(SPI.memory,"TPH3",4)?0:!memcmp(SPI.memory,"TPR3",4)?2:1;
+  const uint32_t epoch=storageAuthority.epoch();
+  const unsigned kind=storageAuthority.state()==RecordingStorage::State::Provisioned &&
+    epoch==0x12345000?0:storageAuthority.state()==RecordingStorage::State::Provisioned &&
+    epoch==0x12345001?2:1;
   resetInfo[28]=kind;
   if(mode==0){
     duration(2);const bool ok=startRecording();
     resetInfo[26]=ok;resetInfo[27]=locked;resetInfo[29]=SPI.programs;
     if(ok){resetInfo[32]=store.initialAddress();feed(2);run(100);recordMetrics();settle();exportAll();resetInfo[22]=usbSize;}
+    else if(kind==1){
+      clearOutput();const unsigned reads=SPI.bulkReads;
+      SerialConsole::handleCommand("TCB READ");
+      if(Tcb3Session::exporting() || SPI.bulkReads!=reads ||
+         !has("REFUSED: storage authority is not available"))return 8;
+    }
     return SPI.violations?1:0;
+  }
+  if(kind==1){
+    const unsigned programs=SPI.programs,erases=SPI.erases;
+    SerialConsole::handleCommand("RECORD RESET");SerialConsole::handleCommand("RECORD RESET CONFIRM");
+    resetInfo[29]=SPI.programs;
+    return resetting || SPI.programs!=programs || SPI.erases!=erases?2:0;
   }
   SerialConsole::handleCommand("RECORD RESET");SerialConsole::handleCommand("RECORD RESET CONFIRM");
   if(!resetting)return 2;

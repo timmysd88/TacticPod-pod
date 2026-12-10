@@ -204,6 +204,20 @@ bool handleCommand(const char* line) {
   const bool erase = strcmp(line, "RECORD ERASE") == 0;
   const bool confirm = strcmp(line, "RECORD ERASE CONFIRM") == 0;
   if (!start && !dump && !erase && !confirm) return false;
+#if TACTICPOD_REUSABLE
+  if(start){
+    Serial.println("RECORD START refused: use TCB START; reusable recording requires authoritative provisioned storage.");
+    return true;
+  }
+  if(dump && !Tcb3Session::legacyStorageReadable()){
+    Serial.println("RECORD READ refused: legacy export is disabled by storage authority; use TCB READ when provisioned.");
+    return true;
+  }
+  if(erase || confirm){
+    Serial.println("RECORD ERASE refused: only the authorised storage provisioning command may erase recordings.");
+    return true;
+  }
+#endif
   if(Tcb3Test::Guarded && (start || erase || confirm)){
     Serial.println("RECORD mutation refused: bounded TCB3 test build.");return true;
   }
@@ -246,6 +260,12 @@ bool handleCommand(const char* line) {
   Serial.println("RECORD START: 100 Hz, append-only; occupied sectors will never be overwritten."); return true;
 }
 void update() {
+#if TACTICPOD_REUSABLE
+  if(!Tcb3Session::legacyStorageReadable()){
+    enabled=false;stopping=false;eraseArmed=false;exportHidden=true;stage=Stage::Idle;io=IO::None;
+    return;
+  }
+#endif
   // Keep startup completion visible even when scanning finished before USB opened.
   // This is a notification only; it never schedules any flash operation.
   if (scanNoticePending && Serial && !exporting()) {

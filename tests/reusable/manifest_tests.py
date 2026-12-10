@@ -12,6 +12,7 @@ ELF=compile('tests/reusable/manifest.cpp','reusable-manifest-tests',
             extra=('-DTACTICPOD_REUSABLE=1','-DTACTICPOD_TCB3_FLASH_ENABLED=1'))
 FIXTURE=(ROOT/'tests/reusable/fixtures/physical-three-sessions.bin').read_bytes()
 SECTOR=4096
+PAGE=256
 
 def scan(data,allowFailure=False):
     machine=Native(ELF)
@@ -214,3 +215,70 @@ def export_epoch(pages,torn=False):
 assert export_epoch(True)==export_epoch(False)
 assert export_epoch(True,True)==export_epoch(False,True)
 print('PASS: whole-device exporter bulk/fallback streams match; reset epoch, stale tail and torn header behavior preserved')
+
+# Exercise the exact provisioned floor and current reset epoch used by USB READ,
+# BLE LIST and strict manifest generation after production storage authority passes.
+def provisioned_image():
+    first=0x12345000
+    floor=3*SECTOR
+    source=FIXTURE[0xb000:0x39000]
+    data=bytearray(b'\xff'*(floor+len(source)))
+    def sealed_page(magic,uid,epoch=None):
+        p=bytearray(b'\xff'*PAGE)
+        struct.pack_into('<5I',p,0,magic,1,uid&0xffffffff,uid>>32,first)
+        struct.pack_into('<I',p,20,10000)
+        struct.pack_into('<II',p,248,zlib.crc32(p[:248]),0xc0dec0de)
+        return p
+    def marker(magic,generation):
+        p=bytearray(b'\xff'*PAGE)
+        struct.pack_into('<5I',p,0,magic,1,first,10000,generation)
+        struct.pack_into('<II',p,248,zlib.crc32(p[:248]),0xc0dec0de)
+        return p
+    data[0:PAGE]=marker(0x31504d52,0)
+    data[PAGE:2*PAGE]=marker(0x31434d52,0)
+    data[2*SECTOR:2*SECTOR+PAGE]=sealed_page(0x31464e49,0x0123456789abcdef)
+    data[2*SECTOR+PAGE:2*SECTOR+2*PAGE]=sealed_page(0x31444e49,0x0123456789abcdef)
+    data[floor:floor+len(source)]=source
+    newId=floor//SECTOR+1
+    for at in range(floor,floor+len(source),PAGE):
+        p=bytearray(data[at:at+PAGE])
+        if p==b'\xff'*PAGE:continue
+        if p[:4] in (b'TPH3',b'TPD3',b'TPE3'):
+            struct.pack_into('<I',p,4,newId)
+            if p[:4]==b'TPH3':struct.pack_into('<I',p,120,first)
+            struct.pack_into('<I',p,248,zlib.crc32(p[:248]))
+        data[at:at+PAGE]=p
+    return bytes(data),first,floor,floor+len(source)
+
+provisioned,epoch,floor,limit=provisioned_image()
+machine=Native(ELF)
+machine.put('nor',provisioned)
+assert machine.call('manifestBeginProvisioned',epoch)==0
+for _ in range(100000):
+    if machine.call('manifestUpdate',1):break
+else:raise AssertionError('provisioned strict manifest did not finish')
+assert not machine.call('manifestFailed')
+assert machine.call('manifestCount')==1
+row=entry(machine,0)
+assert row[0]==floor//SECTOR+1 and row[1]==epoch and row[2]==floor and row[3]==46,row
+assert machine.get('nor',len(provisioned))==provisioned
+
+machine=Native(ELF)
+machine.put('nor',provisioned)
+machine.call('exportUsePages',True)
+assert machine.call('exportAllBeginProvisioned',epoch)==0
+packets=bytearray()
+for _ in range(20000):
+    length=machine.call('exportStep')
+    if length:
+        packets.extend(machine.get('exportPacket',length));machine.call('exportRelease')
+    if machine.call('exportDone'):break
+else:raise AssertionError('provisioned USB export did not finish')
+assert not machine.call('exportFailed') and not machine.word('exportReadViolations')
+decoded,issues=decode_packets(bytes(packets))
+assert not issues
+image=decode_image(decoded)
+assert [session['session_id'] for session in image['sessions']]==[floor//SECTOR+1]
+assert image['sessions'][0]['metadata']['reset_epoch']==epoch
+assert machine.get('nor',len(provisioned))==provisioned
+print('PASS: provisioned strict manifest and TPX3 USB export start at 0x003000 and preserve epoch/session decoding')

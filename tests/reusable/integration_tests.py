@@ -3,15 +3,17 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tcb3'))
 from native import ROOT,Native,compile
 from tcb3_decode import decode_packets,decode_image
-seed=(ROOT/'tests/reusable/fixtures/physical-three-sessions.bin').read_bytes()
-assert len(seed)==0x39000 and hashlib.sha256(seed).hexdigest()=='b9ad38d83ac27a61a79bf58cbbba68cc44a03d6dddeebcf287d9166eb76fb6f6'
+from storage_fixture import provisioned_fixture
+legacySeed=(ROOT/'tests/reusable/fixtures/physical-three-sessions.bin').read_bytes()
+assert len(legacySeed)==0x39000 and hashlib.sha256(legacySeed).hexdigest()=='b9ad38d83ac27a61a79bf58cbbba68cc44a03d6dddeebcf287d9166eb76fb6f6'
+seed=provisioned_fixture(legacySeed)
 elf=compile('tests/reusable/integration.cpp','reusable-integration-tests',
     ('tests/recording','tests/flash_write','lib/TinyGPSPlus/src'),(ROOT/'lib/TinyGPSPlus/src/TinyGPS++.cpp',))
 def machine(data=seed):
     m=Native(elf);m.call('reusableInit');m.m.mem_write(m.s['SPI'],data);return m
 results=[]
 for c,name in enumerate(('USB-only three consecutive bounded sessions','calibrated low drain and finalisation',
-    'calibrated hard threshold finalisation','uncalibrated cell start refuses','hidden occupied initial sector faults',
+    'calibrated hard threshold finalisation','uncalibrated cell start refuses','occupied provisioned head is lazily erased',
     'insufficient capacity refuses before programming','power interruption and append recovery',
     'finalisation watchdog without flash slack','TIMER4 rollover','USB-only low phantom ignored','acquisition fault finalises and locks',
     'USB battery status while recording and export isolation','power interruption after a committed block','until-stop session ignores the timed cap and stops cleanly')):
@@ -20,7 +22,7 @@ for c,name in enumerate(('USB-only three consecutive bounded sessions','calibrat
     assert bytes(m.m.mem_read(m.s['SPI'],len(seed)))==seed
     if c in (0,1,2,8,9,11):
         image=bytes(m.m.mem_read(m.s['SPI'],info[0]));doc=decode_image(image);assert not doc['issues']
-        assert [s['session_id'] for s in doc['sessions'][:3]]==[1,3,12]
+        assert [s['session_id'] for s in doc['sessions'][:3]]==[4,6,15]
         fresh=doc['sessions'][3:];assert len(fresh)==(3 if c==0 else 1)
         assert all(s['status']=='complete' and not s['issues'] and s['footer']['lost']==[0]*4 for s in fresh)
         raw=b''.join(s['raw'] for s in fresh);non_events=bytearray();at=0
@@ -46,11 +48,11 @@ for c,name in enumerate(('USB-only three consecutive bounded sessions','calibrat
     if c in (6,12):
         interrupted=bytes(m.m.mem_read(m.s['SPI'],info[0]));assert interrupted[:len(seed)]==seed
         restarted=machine(interrupted);assert restarted.call('reusableCase',9,limit=4000000000)==0
-        after=struct.unpack('<24I',restarted.get('reusableInfo',96));assert after[5]>58
-        assert bytes(restarted.m.mem_read(restarted.s['SPI'],len(interrupted)))==interrupted
+        after=struct.unpack('<24I',restarted.get('reusableInfo',96));assert after[5]>=61
+        assert bytes(restarted.m.mem_read(restarted.s['SPI'],len(seed)))==seed
         doc=decode_image(bytes(restarted.m.mem_read(restarted.s['SPI'],after[0])))
-        assert doc['issues'] and doc['sessions'][-1]['status']=='complete'
-        if c==12:assert any(s['session_id']==58 and s['frames'] for s in doc['sessions'])
+        assert not doc['issues'] and doc['sessions'][-1]['status']=='complete'
+        if c==12:assert any(s['session_id']==61 and s['frames'] for s in doc['sessions'])
     results.append({'case':name,'metrics':info});print('PASS:',name,info,flush=True)
 
 m=machine();code=m.call('reusableFull',limit=4000000000);assert code==0,('full termination',code)
@@ -67,13 +69,13 @@ assert not issues and decode_image(exported)['sessions'][-1]['raw']==session['ra
 
 manifest_elf=compile('tests/reusable/manifest.cpp','reusable-full-manifest-tests')
 ble=Native(manifest_elf);ble.put('nor',image)
-assert ble.call('manifestBegin',0xfff000)==0
-assert ble.call('manifestUpdate',100000,limit=4000000000)==1
-assert not ble.call('manifestFailed') and ble.call('manifestCount')==4
-assert ble.call('manifestEntry',3)==1
+assert ble.call('manifestBeginProvisionedFull',0x12345000)==0
+assert ble.call('manifestUpdate',500000,limit=4000000000)==1
+assert not ble.call('manifestFailed') and ble.call('manifestCount')==5
+assert ble.call('manifestEntry',4)==1
 entry=struct.unpack('<21I',ble.get('entryData',84))
 assert entry[0]==info[3] and entry[5]&3==3 and entry[6]==1
-assert ble.call('exportEntry',3)==1
+assert ble.call('exportEntry',4)==1
 ble_packets=bytearray()
 for _ in range(100000):
     n=ble.call('exportStep')

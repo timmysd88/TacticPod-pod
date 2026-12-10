@@ -20,6 +20,13 @@ void Scanner::begin(Port p, uint32_t end){
   if(!port.read || !port.status || !end || end>End || end%Sector)
     fail(Result::Ambiguous,"invalid discovery range");
 }
+void Scanner::beginProvisioned(Port p,uint32_t end,uint32_t currentEpoch){
+  begin(p,end);
+  if(done() || !currentEpoch || end<=ProvisionedRecordingStart){
+    fail(Result::Ambiguous,"invalid provisioned discovery range");return;
+  }
+  address=ProvisionedRecordingStart;epoch=currentEpoch;phase=Phase::Probe;
+}
 bool Scanner::read(uint32_t at, uint8_t* output, unsigned size){
   const int status=port.status(port.context);
   if(status<0 || status==255 || (status&3) || !port.read(port.context,at,output,size)){

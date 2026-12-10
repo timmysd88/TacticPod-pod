@@ -19,8 +19,8 @@ static bool cacheConnect(){
 extern "C" unsigned cacheFullDownloadCase(unsigned){
   CACHE_CHECK(cacheBoot() && warmBleCache() && cacheConnect());
   CACHE_CHECK(Tcb3Session::bleBeginList() && Tcb3Session::bleListDone());
-  CACHE_CHECK(Tcb3Session::bleSessionCount()==4);
-  const auto* entry=Tcb3Session::bleSession(3);
+  CACHE_CHECK(Tcb3Session::bleSessionCount()==5);
+  const auto* entry=Tcb3Session::bleSession(4);
   CACHE_CHECK(entry && entry->footerReason==1 && (entry->flags&3)==3);
   CACHE_CHECK(Tcb3Session::bleBeginSession(entry->sessionId,entry->resetEpoch));
   usbSize=0;
