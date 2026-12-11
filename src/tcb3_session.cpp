@@ -281,7 +281,7 @@ bool cacheIdle(){
   return !Tcb3Session::exclusive() && !Tcb3Session::faulted() && !pageOpen &&
     !Recorder::exclusive() && !CompactRecorder::capturing() &&
     !RamObservations::capturing() && !RamObservations::fastImu() &&
-    !GpsReceiver::busy() && FlashWriteTest::diagnosticsAllowed();
+    (!GpsReceiver::busy() || GpsReceiver::bleQuarantined()) && FlashWriteTest::diagnosticsAllowed();
 }
 void updateManifestCache(unsigned steps,bool sleepAfter){
   if(!steps || manifestCache==ManifestCache::Ready || manifestCache==ManifestCache::Failed ||

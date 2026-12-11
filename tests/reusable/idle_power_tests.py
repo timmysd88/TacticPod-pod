@@ -135,6 +135,25 @@ for c,name in enumerate(verify_cases):
     assert bytes(m.m.mem_read(m.s['SPI'],len(seed)))==seed
     assert bytes(m.m.mem_read(m.s['SPI']+0xfff000,4096))==b'\xa5'*4096
     print('PASS:',name,flush=True)
+charging_cases=('sleeping GPS sends no commands', 'immediate activity is suspended',
+                'delayed activity is suspended', 'charger cycling recovers',
+                'RX stop fault quarantines and USB READ works',
+                'recording preempts charging observation', 'unplug cancels observation',
+                'recovery attempts are bounded', 'TX stop fault quarantines and USB READ works',
+                'invalid receiver checksums send no commands', 'no periodic battery-only observation',
+                'recording preempts receiver identification',
+                'USB READ preempts charging observation')
+for c,name in enumerate(charging_cases):
+    m=Native(elf);m.call('reusableInit');m.m.mem_write(m.s['SPI'],seed)
+    code=m.call('chargingWatchCase',c,limit=4000000000)
+    assert code==0,(name,'line',code)
+    assert bytes(m.m.mem_read(m.s['SPI'],len(seed)))==seed
+    if c in (4,8,12):
+        image,issues=decode_packets(m.get('usbBytes',m.word('usbSize')))
+        assert not issues and image==bytes(m.m.mem_read(m.s['SPI'],len(image)))
+        sessions=decode_image(image)['sessions']
+        assert [s['raw'] for s in sessions]==[s['raw'] for s in seed_doc['sessions']]
+    print('PASS: charging observer',name,flush=True)
 for external in (0,1):
     m=Native(elf);m.call('reusableInit');m.m.mem_write(m.s['SPI'],seed)
     code=m.call('postRecordUsbIdleCase',external,limit=4000000000)

@@ -30,6 +30,18 @@ machine.m.mem_write(machine.s['SPI'], seed)
 assert machine.call('bleDuringPassiveCase', limit=4000000000) == 0, 'BLE during passive GPS observation'
 assert bytes(machine.m.mem_read(machine.s['SPI'], len(seed))) == seed
 print('PASS: BLE completes passive GPS observation without wake or additional transmission', flush=True)
+for fault in (0, 1):
+    machine = Native(elf)
+    machine.call('reusableInit')
+    machine.m.mem_write(machine.s['SPI'], seed)
+    result = machine.call('chargingBleCase', fault, limit=4000000000)
+    assert result == 0, ('BLE charging observer', fault, 'line', result)
+    image, issues = decode_packets(machine.get('usbBytes', machine.word('usbSize')))
+    assert not issues
+    sessions = decode_image(image)['sessions']
+    assert len(sessions) == 1 and not sessions[0]['issues'] and sessions[0]['raw'] == recorded['raw']
+    assert bytes(machine.m.mem_read(machine.s['SPI'], len(seed))) == seed
+    print('PASS: BLE gesture and download during charging observer, fault=', bool(fault), flush=True)
 machine = Native(elf)
 machine.call('reusableInit')
 machine.m.mem_write(machine.s['SPI'], seed)

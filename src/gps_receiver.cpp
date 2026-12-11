@@ -18,6 +18,9 @@
 #include "gps_power.h"
 #include "gps_boot.h"
 #include "battery_runtime.h"
+#if TACTICPOD_BLE
+#include "ble_runtime.h"
+#endif
 #endif
 
 // Verified in Seeed_XIAO_nRF52840/variant.h and cores/nRF5/Uart.cpp:
@@ -75,8 +78,15 @@ TinyGPSPlus rawValidator;  // Fresh state prevents pre-capture fragments countin
 #if TACTICPOD_REUSABLE
 GpsBoot::Controller boot;
 GpsBoot::Controller standbyObserver;
-bool passiveActive() {return boot.active() || standbyObserver.active();}
-bool passiveFaulted() {return boot.faulted() || standbyObserver.faulted();}
+GpsBoot::Controller chargingObserver;
+bool chargingFault=false, chargingUsb=false, chargingStarted=false;
+uint32_t chargingAt=0;
+unsigned chargingAttempts=0;
+constexpr uint32_t kChargingIntervalMs=10000;
+constexpr unsigned kChargingMaxAttempts=3;
+bool passiveActive() {return boot.active() || standbyObserver.active() || chargingObserver.active();}
+bool passiveFaulted() {return boot.faulted() || standbyObserver.faulted() ||
+  chargingObserver.faulted() || chargingFault;}
 #endif
 // Not a UBX packet or NMEA command. Disconnect GPS UART wires and bridge D6-D7
 // before explicitly running this temporary hardware diagnostic.
@@ -203,6 +213,12 @@ void buildStatus() {
   text("GPS boot: ");text(boot.status());text(" | rx_bytes=");number(boot.rxBytes);
   text(" | MON-VER_polls=");number(boot.polls);text(" | PMREQ_requests=");number(boot.sleeps);
   text("\n");
+  text("GPS charging observer: ");
+  text(chargingFault || chargingObserver.faulted() ? "UART FAULT; reset required" :
+       chargingAttempts>=kChargingMaxAttempts ? "recovery limit; reset required" :
+       chargingObserver.active() ? "active" : "idle");
+  text(" | MON-VER_polls_completed=");number(chargingAttempts);text(" | ");
+  text(chargingObserver.status());text("\n");
 #endif
   text("GPS configuration: "); text(GpsProfile::status()); text("\n");
   text("GPS last applied profile (historical): "); text(GpsProfile::lastApplied());text("\n");
@@ -352,6 +368,7 @@ namespace GpsReceiver {
 #if TACTICPOD_REUSABLE
 void bootOnFrame(uint8_t cls,uint8_t id,const uint8_t* payload,size_t length) {
   boot.onFrame(cls,id,payload,length,millis());
+  chargingObserver.onFrame(cls,id,payload,length,millis());
 }
 #endif
 DiagnosticStatus diagnosticStatus() {
@@ -414,6 +431,7 @@ void resume() {
   if(passiveActive()){
     if(boot.active())boot.cancel(millis());
     if(standbyObserver.active())standbyObserver.cancel(millis());
+    if(chargingObserver.active())chargingObserver.cancel(millis());
     resumeAfterBoot=true;return;
   }
 #endif
@@ -452,10 +470,34 @@ void begin() {
 }
 #if TACTICPOD_REUSABLE
 void updatePassive() {
+  const bool usb=BatteryRuntime::usbPresent();
+  bool ble=false;
+#if TACTICPOD_BLE
+  ble=BleRuntime::active();
+#endif
+  const uint32_t now=millis();
+  if(usb!=chargingUsb){chargingUsb=usb;chargingStarted=false;chargingAt=now;}
+  if(usb && digitalRead(PIN_A0)==LOW){chargingStarted=true;chargingAt=now;}
+  if(chargingObserver.active() &&
+     (!usb || ble || digitalRead(PIN_A0)==LOW || Tcb3Session::exclusive() ||
+      Recorder::exclusive()))
+    chargingObserver.cancel(now);
   if(boot.active()){
-    boot.update(millis());
+    boot.update(now);
+    if(!boot.active() && usb){chargingStarted=false;chargingAt=now;}
   }
-  if(standbyObserver.active())standbyObserver.update(millis());
+  if(standbyObserver.active()){
+    standbyObserver.update(now);
+    if(!standbyObserver.active() && usb){chargingStarted=false;chargingAt=now;}
+  }
+  if(chargingObserver.active()){
+    chargingObserver.update(now);
+    if(!chargingObserver.active()){
+      chargingAttempts+=chargingObserver.polls;
+      if(chargingObserver.faulted() || GpsPower::controller().state==GpsPower::State::UartFault)
+        chargingFault=true;
+    }
+  }
   if(passiveFaulted()){
     profileFailed=true;
     if(pendingDiagnostic && Serial && !Recorder::exporting()){
@@ -469,6 +511,35 @@ void updatePassive() {
       const char* command=pendingDiagnostic;pendingDiagnostic=nullptr;handleCommand(command);
     }
   }
+  if(usb && !ble && suspended && !passiveActive() && !passiveFaulted() &&
+     GpsPower::controller().state!=GpsPower::State::UartFault &&
+     !bool(Serial1) && NRF_UARTE0->ENABLE==UARTE_ENABLE_ENABLE_Disabled &&
+     !busy() && !Recorder::exclusive() && !Tcb3Session::exclusive() &&
+     !CompactRecorder::capturing() && !RamObservations::capturing() &&
+     !RamObservations::fastImu() && FlashWriteTest::diagnosticsAllowed() &&
+     digitalRead(PIN_A0)!=LOW && chargingAttempts<kChargingMaxAttempts &&
+     (!chargingStarted ? uint32_t(now-chargingAt)>=1000 :
+      uint32_t(now-chargingAt)>=kChargingIntervalMs)){
+    chargingStarted=true;chargingAt=now;
+    chargingObserver.begin(rawBytes,rawValidator,now);
+  }
+}
+bool bleMonitorPreemptible() {
+  return chargingObserver.active() && !boot.active() && !standbyObserver.active() &&
+    !boot.faulted() && !standbyObserver.faulted() && !resumeAfterBoot &&
+    !pendingDiagnostic && !profileRequested && !profileRunning &&
+    !GpsPower::controller().active() && !GpsProfile::active() &&
+    !GpsConfig::active() && !GpsRate::active() && !GpsUartScan::active() &&
+    !GpsUartScan::faulted() && rawPhase==RawPhase::Idle && loopPhase==LoopPhase::Idle;
+}
+bool bleQuarantined() {
+  return suspended && (chargingFault || chargingObserver.faulted()) &&
+    !boot.active() && !boot.faulted() && !standbyObserver.active() &&
+    !standbyObserver.faulted() && !chargingObserver.active() &&
+    !resumeAfterBoot && !pendingDiagnostic && !profileRequested && !profileRunning &&
+    !GpsPower::controller().active() && !GpsProfile::active() &&
+    !GpsConfig::active() && !GpsRate::active() && !GpsUartScan::active() &&
+    !GpsUartScan::faulted() && rawPhase==RawPhase::Idle && loopPhase==LoopPhase::Idle;
 }
 #endif
 void update() {
@@ -627,6 +698,7 @@ bool handleCommand(const char* line) {
         if(!strcmp(command,"UART LOOPBACK TEST")){
           if(boot.active())boot.cancel(millis());
           if(standbyObserver.active())standbyObserver.cancel(millis());
+          if(chargingObserver.active())chargingObserver.cancel(millis());
         }
         else resume();
         Serial.println("GPS diagnostic queued: preempting boot suspension first.");return true;

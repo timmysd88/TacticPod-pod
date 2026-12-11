@@ -33,6 +33,8 @@ bool prepareRecording();
 bool recordingReady();
 bool preparationFailed();
 #if TACTICPOD_REUSABLE
+bool bleQuarantined();
+bool bleMonitorPreemptible();
 void updatePassive();
 void bootOnFrame(uint8_t cls,uint8_t id,const uint8_t* payload,size_t length);
 #endif

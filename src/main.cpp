@@ -124,15 +124,18 @@ struct FlashIo {
 };
 
 // Standby leaves D0, P0.14 (VBAT_ENABLE, LOW) and P0.13 (charge current) untouched.
-bool enterStandby() {
+bool enterStandby(bool allowGpsQuarantine=false) {
   // Refuse before sending even a flash power command to another owner.
   if(Recorder::exclusive() || Tcb3Session::exclusive() || Tcb3Session::faulted() ||
-     identityRequested || identityRunning || GpsReceiver::busy() ||
+     identityRequested || identityRunning ||
+     (GpsReceiver::busy() && !(allowGpsQuarantine && GpsReceiver::bleQuarantined())) ||
      CompactRecorder::capturing() || RamObservations::capturing() || RamObservations::fastImu() ||
      !FlashWriteTest::diagnosticsAllowed())return false;
   FlashIo flash;
   if (!FlashPower::deepPowerDown(flash)) return false;  // Flash busy: stay awake, retry later.
-  if (!GpsReceiver::suspend()) { FlashPower::release(flash); return false; }
+  if (!(allowGpsQuarantine && GpsReceiver::bleQuarantined()) && !GpsReceiver::suspend()) {
+    FlashPower::release(flash); return false;
+  }
   if (imuReady) {
     imu.writeRegister(0x10, 0);  // CTRL1_XL: accelerometer power-down.
     imu.writeRegister(0x11, 0);  // CTRL2_G: gyroscope power-down.
@@ -173,7 +176,8 @@ void updateFieldControls() {
   const bool recordingActive = Tcb3Session::recording() || Recorder::recording();
   const bool sessionBusy = Tcb3Session::exclusive() || Recorder::exclusive() ||
     CompactRecorder::capturing() || RamObservations::capturing() || RamObservations::fastImu() ||
-    GpsReceiver::busy() || identityRequested || identityRunning ||
+    (GpsReceiver::busy() && !GpsReceiver::bleQuarantined() &&
+     !GpsReceiver::bleMonitorPreemptible()) || identityRequested || identityRunning ||
     !FlashWriteTest::diagnosticsAllowed() || startAttempt;
   bool bleActive = false;
 #if TACTICPOD_BLE
@@ -189,7 +193,7 @@ void updateFieldControls() {
   ble.faulted = Tcb3Session::faulted();
   ble.startHold = action == PhysicalButton::Action::Start;
   ble.doubleTap = gesture == BleGesture::Event::DoubleTap;
-  if (ble.doubleTap && !standbyPolicy.inStandby() && !enterStandby()) {
+  if (ble.doubleTap && !standbyPolicy.inStandby() && !enterStandby(true)) {
     ble.doubleTap = false;
     Serial.println("BLE refused: external flash is not quiescent.");
     userLed.notify(StatusLed::Event::StartFailed, now);
