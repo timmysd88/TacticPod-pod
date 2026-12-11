@@ -496,7 +496,7 @@ extern "C" unsigned bootSleepCase(unsigned c){
   BOOT_CHECK(suspended && !GpsReceiver::recordingReady() && !GpsProfile::currentVerified());
   BOOT_CHECK(!Serial1.beginCalls && !Serial1.endCalls && !Serial1.writeCalls && !reusableReceiver.wakes);
   BOOT_CHECK(boot.sleeps==(unknown?0u:1u));
-  BOOT_CHECK(GpsPower::controller().state==((c==16 || c==19)?GpsPower::State::UartFault:
+  BOOT_CHECK(GpsPower::controller().state==(c==16?GpsPower::State::UartFault:
              c==30?GpsPower::State::ContinuedOutput:c==31?GpsPower::State::Unknown:
              unknown?GpsPower::State::Unknown:GpsPower::State::NoOutput));
   if(c==16)BOOT_CHECK(strstr(boot.status(),"RX start timeout") && !exportOnce());
@@ -661,6 +661,194 @@ extern "C" unsigned chargingWatchCase(unsigned c) {
     return mockUarte.rawWriteCalls!=observed?__LINE__:0;
   }
   return !reusableReceiver.sleeping || chargingAttempts!=1 || mockUarte.rawWriteCalls!=raw+2?__LINE__:0;
+}
+
+extern "C" unsigned chargingFrameClockCase() {
+  BatteryRuntime::injectUsb(false);Serial.connected=true;reusableReceiver.sleeping=true;
+  setup();
+  for(const uint32_t at=millis();boot.active() && uint32_t(millis()-at)<8000;)cycle();
+  if(boot.active() || boot.faulted())return __LINE__;
+  reusableReceiver.sleeping=false;
+  BatteryRuntime::injectUsb(true);
+  for(const uint32_t at=millis();chargingObserver.phase!=GpsBoot::Controller::Phase::VersionWait &&
+      uint32_t(millis()-at)<5000;)cycle();
+  if(chargingObserver.phase!=GpsBoot::Controller::Phase::VersionWait)return __LINE__;
+  mockUarte.deferredTxSize=24;
+  for(unsigned i=0;i<500 && chargingObserver.phase==GpsBoot::Controller::Phase::VersionWait;++i){
+    reusableReceiver.service();
+    const uint32_t now=mockTime;
+    mockMillisAdvance=1;
+    chargingObserver.update(now);
+    mockMillisAdvance=0;
+    ++mockTime;
+  }
+  if(chargingObserver.phase!=GpsBoot::Controller::Phase::SleepTx)
+    return chargingObserver.phase==GpsBoot::Controller::Phase::Finish &&
+      strstr(chargingObserver.status(),"boot TX incomplete")?9001:__LINE__;
+  mockUarte.TXD.AMOUNT=24;mockUarte.EVENTS_ENDTX=1;
+  mockUarte.deferredTxSize=0;
+  for(const uint32_t at=millis();chargingObserver.active() && uint32_t(millis()-at)<5000;)cycle();
+  return chargingObserver.active() || chargingObserver.faulted() || !reusableReceiver.sleeping?__LINE__:0;
+}
+
+extern "C" unsigned chargingTxFailureCase(unsigned c) {
+  using Controller=GpsBoot::Controller;
+  BatteryRuntime::injectUsb(false);Serial.connected=true;reusableReceiver.sleeping=true;
+  setup();
+  for(const uint32_t at=millis();boot.active() && uint32_t(millis()-at)<8000;)cycle();
+  if(boot.active() || boot.faulted() || !suspended)return __LINE__;
+  reusableReceiver.sleeping=false;BatteryRuntime::injectUsb(true);
+  const bool pmreq=c==1 || c==3;
+  const unsigned size=pmreq?24:8;
+  mockUarte.deferredTxSize=size;
+  mockUarte.TXD.AMOUNT=size;mockUarte.EVENTS_ENDTX=1;
+  const auto target=pmreq?Controller::Phase::SleepTx:Controller::Phase::VersionTx;
+  for(const uint32_t at=millis();chargingObserver.phase!=target && uint32_t(millis()-at)<6000;)cycle();
+  if(chargingObserver.phase!=target || mockUarte.EVENTS_ENDTX)return __LINE__;
+  if(c==2 || c==3){mockUarte.TXD.AMOUNT=size-1;mockUarte.EVENTS_ENDTX=1;}
+  if(c==4 || c==9)mockUarte.stuckTxStop=true;
+  if(c==5)mockUarte.suppressStopEndTx=true;
+  if(c==7){
+    if(!Tcb3Session::startFromButton() || !resumeAfterBoot)return __LINE__;
+    mockUarte.deferredTxSize=0;
+    for(unsigned i=0;i<1000000 && TcbDetail::pending;++i)cycle();
+    if(!TcbDetail::owned || !GpsReceiver::recordingReady() || chargingObserver.faulted())return __LINE__;
+    Tcb3Session::handleCommand("TCB STOP");
+    for(unsigned i=0;i<500000 && TcbDetail::owned;++i)cycle();
+    return TcbDetail::owned || TcbDetail::locked || SPI.violations?__LINE__:0;
+  }
+  if(c==9){
+    for(const uint32_t at=millis();chargingObserver.phase!=Controller::Phase::Finish &&
+        uint32_t(millis()-at)<2000;)cycle();
+    if(chargingObserver.phase!=Controller::Phase::Finish)return __LINE__;
+    runMs(40);
+    mockUarte.TXD.AMOUNT=size;mockUarte.EVENTS_ENDTX=1;
+    mockUarte.stuckTxStop=false;mockBootStopTx();
+    advanceUs(200000);cycle();
+  }
+  for(const uint32_t at=millis();chargingObserver.active() && uint32_t(millis()-at)<2000;)cycle();
+  const auto& f=chargingObserver.failure;
+  if(f.operation!=(pmreq?Controller::Operation::PmreqTx:Controller::Operation::MonVerTx) ||
+     f.phase!=target || f.requested!=size ||
+     !(f.events & Controller::TxStarted) || (f.events & Controller::TxStopped) ||
+     bool(f.events & Controller::EndTx)!=(c==2 || c==3))return __LINE__;
+  if(c==4 || c==5){
+    if(!chargingFault || !chargingObserver.faulted() || f.released ||
+       chargingObserver.shutdownFailure.operation!=Controller::Operation::Shutdown ||
+       GpsReceiver::prepareRecording())return __LINE__;
+    const unsigned raw=mockUarte.rawWriteCalls;
+    Serial.used=0;Serial.output[0]=0;
+    SerialConsole::handleCommand("GPS UART STATUS");runMs(200);
+    if(!strstr(Serial.output,"op=MON-VER-TX phase=version-tx") ||
+       !strstr(Serial.output,"op=SHUTDOWN phase=finish") ||
+       !strstr(Serial.output,"released=0"))return __LINE__;
+    runMs(15000);
+    if(mockUarte.rawWriteCalls!=raw || exportOnce())return __LINE__;
+    return 0;
+  }
+  if(chargingFault || chargingObserver.faulted() || !chargingObserver.transmitFailed() ||
+     !f.released || !(f.stopEvents & Controller::EndTx) || mockUarte.ENABLE ||
+     chargingAttempts!=1)return __LINE__;
+  if((c==0 || c==1) && (f.elapsed<50 || f.amount!=8 || f.stopAmount!=0))return __LINE__;
+  if((c==2 || c==3) && f.amount!=size-1)return __LINE__;
+  if(c==9 && (!(f.stopEvents & Controller::EndTx) || f.stopAmount!=size))return __LINE__;
+  const unsigned raw=mockUarte.rawWriteCalls;
+  Serial.used=0;Serial.output[0]=0;
+  SerialConsole::handleCommand("GPS UART STATUS");runMs(200);
+  if(!strstr(Serial.output,pmreq?"op=PMREQ-TX phase=sleep-tx":"op=MON-VER-TX phase=version-tx") ||
+     !strstr(Serial.output,"released=1") || mockUarte.rawWriteCalls!=raw || Serial1.beginCalls)return __LINE__;
+  if(c==8){
+    usbSize=0;captureUsb=true;SerialConsole::handleCommand("TCB READ");
+    if(!Tcb3Session::exporting())return __LINE__;
+    for(unsigned i=0;i<100000 && usbSize<100;++i)cycle();
+    SerialConsole::handleCommand("GPS UART STATUS");
+    GpsReceiver::handleCommand("GPS UART STATUS");
+    for(unsigned i=0;i<5000000 && Tcb3Session::exclusive();++i)cycle();
+    captureUsb=false;
+    if(Tcb3Session::exclusive() || usbSize<100)return __LINE__;
+  }
+  if(c!=6)mockUarte.deferredTxSize=0;
+  while(uint32_t(millis()-chargingAt)<9990)cycle();
+  if(chargingObserver.active() || mockUarte.rawWriteCalls!=raw)return __LINE__;
+  if(c==6){
+    for(const uint32_t at=millis();chargingAttempts<kChargingMaxAttempts && uint32_t(millis()-at)<35000;)cycle();
+    if(chargingAttempts!=kChargingMaxAttempts || chargingFault || chargingObserver.active())return __LINE__;
+    const unsigned capped=mockUarte.rawWriteCalls;runMs(15000);
+    if(chargingObserver.active() || mockUarte.rawWriteCalls!=capped)return __LINE__;
+    BatteryRuntime::injectUsb(false);runMs(20);BatteryRuntime::injectUsb(true);
+    mockUarte.deferredTxSize=0;
+    for(const uint32_t at=millis();(!reusableReceiver.sleeping || chargingObserver.active()) &&
+        uint32_t(millis()-at)<20000;)cycle();
+    return !reusableReceiver.sleeping || chargingObserver.active() || chargingFault ||
+      chargingAttempts!=1?__LINE__:0;
+  }
+  for(const uint32_t at=millis();(!reusableReceiver.sleeping || chargingObserver.active()) &&
+      uint32_t(millis()-at)<12000;)cycle();
+  if(!reusableReceiver.sleeping || chargingObserver.active() || chargingFault ||
+     chargingAttempts!=2 || f.operation!=(pmreq?Controller::Operation::PmreqTx:Controller::Operation::MonVerTx) ||
+     !f.released)return __LINE__;
+  return SPI.violations?__LINE__:0;
+}
+
+extern "C" unsigned chargingReconnectCyclesCase() {
+  using Controller=GpsBoot::Controller;
+  const auto step=[](){cycle();advanceUs(4900);};
+  const auto wait=[&](uint32_t ms){const uint32_t at=millis();while(uint32_t(millis()-at)<ms)step();};
+  BatteryRuntime::injectUsb(false);Serial.connected=true;reusableReceiver.sleeping=true;
+  setup();
+  for(const uint32_t at=millis();boot.active() && uint32_t(millis()-at)<8000;)step();
+  if(boot.active() || boot.faulted())return __LINE__;
+  mockTime=0xfffff000UL;
+  for(unsigned i=0;i<20;++i){
+    reusableReceiver.sleeping=false;
+    const unsigned sleeps=reusableReceiver.sleeps;
+    const bool priorCooldown=chargingCooldown;
+    const uint32_t previous=chargingCooldownAt;
+    const unsigned raw=mockUarte.rawWriteCalls;
+    BatteryRuntime::injectUsb(true);
+    for(const uint32_t at=millis();mockUarte.rawWriteCalls==raw && uint32_t(millis()-at)<18000;)step();
+    if(mockUarte.rawWriteCalls!=raw+1 ||
+       (priorCooldown && uint32_t(millis()-previous)<kChargingIntervalMs))return __LINE__;
+    for(const uint32_t at=millis();(!reusableReceiver.sleeping || chargingObserver.active()) &&
+        uint32_t(millis()-at)<10000;)step();
+    if(!reusableReceiver.sleeping || chargingObserver.active() || chargingFault ||
+       reusableReceiver.sleeps!=sleeps+1 || chargingAttempts!=1 || mockUarte.ENABLE)return __LINE__;
+    wait((i%4)*120);
+    BatteryRuntime::injectUsb(false);wait(30+(i%5)*110);
+    if(chargingObserver.active() || chargingFault)return __LINE__;
+  }
+  const Controller::Phase phases[]={Controller::Phase::Listen,Controller::Phase::VersionTx,
+    Controller::Phase::VersionWait,Controller::Phase::SleepTx,Controller::Phase::Observe};
+  for(unsigned i=0;i<5;++i){
+    reusableReceiver.sleeping=false;mockUarte.deferredTxSize=i==1?8:i==3?24:0;
+    BatteryRuntime::injectUsb(true);
+    for(const uint32_t at=millis();chargingObserver.phase!=phases[i] &&
+        uint32_t(millis()-at)<20000;)step();
+    if(chargingObserver.phase!=phases[i])return __LINE__;
+    if(i==3)mockUarte.stuckTxStop=true;
+    BatteryRuntime::injectUsb(false);step();
+    if(i==3){
+      if(chargingObserver.phase!=Controller::Phase::Finish)return __LINE__;
+      BatteryRuntime::injectUsb(true);step();
+      if(chargingObserver.phase!=Controller::Phase::Finish || chargingAttempts)return __LINE__;
+      mockUarte.stuckTxStop=false;mockBootStopTx();
+    }
+    for(const uint32_t at=millis();chargingObserver.active() && uint32_t(millis()-at)<1000;)step();
+    if(chargingObserver.active() || chargingFault || mockUarte.ENABLE)return __LINE__;
+    if(i!=3){
+      const unsigned raw=mockUarte.rawWriteCalls;wait(200);
+      if(mockUarte.rawWriteCalls!=raw)return __LINE__;
+      BatteryRuntime::injectUsb(true);
+    }else if(chargingAttempts)return __LINE__;
+    mockUarte.deferredTxSize=0;reusableReceiver.sleeping=false;
+    for(const uint32_t at=millis();(!reusableReceiver.sleeping || chargingObserver.active()) &&
+        uint32_t(millis()-at)<20000;)step();
+    if(!reusableReceiver.sleeping || chargingObserver.active() || chargingFault || mockUarte.ENABLE ||
+       chargingAttempts!=1)return __LINE__;
+    BatteryRuntime::injectUsb(false);wait(200);
+  }
+  return Serial1.beginCalls || Serial1.endCalls || Serial1.writeCalls || mockGpsLowParks ||
+    SPI.programs || SPI.erases || SPI.violations?__LINE__:0;
 }
 
 extern "C" unsigned postRecordUsbIdleCase(unsigned externalWake) {

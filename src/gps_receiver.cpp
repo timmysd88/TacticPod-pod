@@ -80,7 +80,8 @@ GpsBoot::Controller boot;
 GpsBoot::Controller standbyObserver;
 GpsBoot::Controller chargingObserver;
 bool chargingFault=false, chargingUsb=false, chargingStarted=false;
-uint32_t chargingAt=0;
+bool chargingCooldown=false;
+uint32_t chargingAt=0,chargingCooldownAt=0,chargingUsbEpoch=0,chargingObserverEpoch=0;
 unsigned chargingAttempts=0;
 constexpr uint32_t kChargingIntervalMs=10000;
 constexpr unsigned kChargingMaxAttempts=3;
@@ -191,6 +192,70 @@ void pollUart() {
     }
   }
 }
+#if TACTICPOD_REUSABLE
+const char* uartOperation(GpsBoot::Controller::Operation op) {
+  using Op=GpsBoot::Controller::Operation;
+  switch(op){
+    case Op::MonVerTx:return "MON-VER-TX";
+    case Op::PmreqTx:return "PMREQ-TX";
+    case Op::RxStart:return "RX-START";
+    case Op::RxStop:return "RX-STOP";
+    case Op::RxFlush:return "RX-FLUSH";
+    case Op::BaudStop:return "BAUD-TX-STOP";
+    case Op::Handoff:return "HANDOFF";
+    case Op::Shutdown:return "SHUTDOWN";
+    case Op::None:return "none";
+  }
+  return "unknown";
+}
+const char* uartPhase(GpsBoot::Controller::Phase phase) {
+  using Phase=GpsBoot::Controller::Phase;
+  switch(phase){
+    case Phase::Listen:return "listen";
+    case Phase::Connect:return "connect";
+    case Phase::ConnectStart:return "connect-start";
+    case Phase::VersionTx:return "version-tx";
+    case Phase::VersionWait:return "version-wait";
+    case Phase::SleepTx:return "sleep-tx";
+    case Phase::Disconnect:return "disconnect";
+    case Phase::ObserveFlush:return "observe-flush";
+    case Phase::Observe:return "observe";
+    case Phase::ObserveEnd:return "observe-end";
+    case Phase::Finish:return "finish";
+    case Phase::Done:return "done";
+    case Phase::Fault:return "fault";
+  }
+  return "unknown";
+}
+void uartFailure(const char* owner,const GpsBoot::Controller::Failure& f) {
+  using Controller=GpsBoot::Controller;
+  if(f.operation==Controller::Operation::None)return;
+  text("GPS UART ");text(owner);text(" op=");text(uartOperation(f.operation));
+  text(" phase=");text(uartPhase(f.phase));text(" elapsed_ms=");number(f.elapsed);
+  text(" requested=");number(f.requested);text(" amount_raw=");number(f.amount);
+  text(" amount_valid=");number(f.requested && bool(f.events & Controller::EndTx));text("\n");
+  text("GPS UART ");text(owner);text(" TXSTARTED=");number(bool(f.events & Controller::TxStarted));
+  text(" ENDTX=");number(bool(f.events & Controller::EndTx));
+  text(" TXSTOPPED=");number(bool(f.events & Controller::TxStopped));
+  text(" RXTO=");number(bool(f.events & Controller::RxStopped));
+  text(" ENDRX=");number(bool(f.events & Controller::EndRx));
+  text(" released=");number(f.released);
+  text(" stop_ENDTX=");number(bool(f.stopEvents & Controller::EndTx));
+  text(" stop_amount_raw=");number(f.stopAmount);
+  text(" stop_amount_valid=");number(f.requested && f.released && bool(f.stopEvents & Controller::EndTx));text("\n");
+}
+void buildUartStatus() {
+  outputLength=outputPosition=0;
+  text("GPS UART STATUS | snapshots are RAM-only; amount_raw is valid only when indicated\n");
+  const GpsBoot::Controller* controllers[]={&boot,&standbyObserver,&chargingObserver};
+  const char* names[]={"boot","standby","charging"};
+  for(unsigned i=0;i<3;++i){
+    const auto& c=*controllers[i];
+    text("GPS UART ");text(names[i]);text(" current_phase=");text(uartPhase(c.phase));text("\n");
+    uartFailure(names[i],c.failure);uartFailure(names[i],c.shutdownFailure);
+  }
+}
+#endif
 void buildStatus() {
   const uint32_t now = millis();
   outputLength = outputPosition = 0;
@@ -475,8 +540,11 @@ void updatePassive() {
 #if TACTICPOD_BLE
   ble=BleRuntime::active();
 #endif
-  const uint32_t now=millis();
-  if(usb!=chargingUsb){chargingUsb=usb;chargingStarted=false;chargingAt=now;}
+  uint32_t now=millis();
+  if(usb!=chargingUsb){
+    chargingUsb=usb;chargingStarted=false;chargingAt=now;++chargingUsbEpoch;
+    if(usb)chargingAttempts=0;
+  }
   if(usb && digitalRead(PIN_A0)==LOW){chargingStarted=true;chargingAt=now;}
   if(chargingObserver.active() &&
      (!usb || ble || digitalRead(PIN_A0)==LOW || Tcb3Session::exclusive() ||
@@ -493,7 +561,12 @@ void updatePassive() {
   if(chargingObserver.active()){
     chargingObserver.update(now);
     if(!chargingObserver.active()){
-      chargingAttempts+=chargingObserver.polls;
+      now=millis();
+      if(chargingObserver.polls){
+        chargingCooldown=true;chargingCooldownAt=now;
+        if(usb && chargingObserverEpoch==chargingUsbEpoch)chargingAttempts+=chargingObserver.polls;
+      }
+      if(chargingObserver.transmitFailed()){chargingStarted=true;chargingAt=now;}
       if(chargingObserver.faulted() || GpsPower::controller().state==GpsPower::State::UartFault)
         chargingFault=true;
     }
@@ -518,9 +591,10 @@ void updatePassive() {
      !CompactRecorder::capturing() && !RamObservations::capturing() &&
      !RamObservations::fastImu() && FlashWriteTest::diagnosticsAllowed() &&
      digitalRead(PIN_A0)!=LOW && chargingAttempts<kChargingMaxAttempts &&
+     (!chargingCooldown || uint32_t(now-chargingCooldownAt)>=kChargingIntervalMs) &&
      (!chargingStarted ? uint32_t(now-chargingAt)>=1000 :
       uint32_t(now-chargingAt)>=kChargingIntervalMs)){
-    chargingStarted=true;chargingAt=now;
+    chargingStarted=true;chargingAt=now;chargingObserverEpoch=chargingUsbEpoch;
     chargingObserver.begin(rawBytes,rawValidator,now);
   }
 }
@@ -681,6 +755,13 @@ bool preparationFailed() {
 }
 bool handleCommand(const char* line) {
 #if TACTICPOD_REUSABLE
+  if(!strcmp(line,"GPS UART STATUS")){
+    if(Recorder::exporting())return true;
+    else if(rawPhase!=RawPhase::Idle || loopPhase!=LoopPhase::Idle)
+      Serial.println("GPS UART STATUS refused: UART diagnostic output is active.");
+    else buildUartStatus();
+    return true;
+  }
   if(suspended){
     const char* commands[]={"GPS RAW","GPS RATE","GPS SCAN","GPS CONFIG","GPS 10HZ TEST","GPS RESTORE","UART LOOPBACK TEST"};
     for(const char* command:commands)if(!strcmp(line,command)){

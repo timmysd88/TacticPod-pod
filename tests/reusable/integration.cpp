@@ -30,10 +30,11 @@ struct PowerReceiver : ProfileModel::Receiver {
   void bootService(){
     const bool matched=(db[22]==38400 && mockUarte.BAUDRATE==UARTE_BAUDRATE_BAUDRATE_Baud38400) ||
                        (db[22]==9600 && mockUarte.BAUDRATE==UARTE_BAUDRATE_BAUDRATE_Baud9600);
-    if(bootHandled<mockUarte.rawWriteCalls && bootHandled<16){
+    if(bootHandled<mockUarte.rawWriteCalls && bootHandled<128){
       const unsigned n=mockUarte.rawSizes[bootHandled];
+      if(!mockUarte.EVENTS_ENDTX)return;
       const uint8_t* p=mockUarte.rawWrites[bootHandled++];
-      if(mockUarte.stuckRawTx || missing || !matched)return;
+      if(mockUarte.TXD.AMOUNT!=n || missing || !matched)return;
       if(sleeping){++wakes;sleeping=false;}
       if(n==8 && p[2]==10 && p[3]==4 && !bootSilentVersion){
         uint8_t version[100]{};
