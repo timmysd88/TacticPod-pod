@@ -38,7 +38,7 @@ for c,name in enumerate((
     'missing GPS wake stops preparation green and shows existing refusal',
     'profile commit failure stops preparation green and shows existing refusal',
     'battery admission refusal never leaves green active',
-    'insufficient storage admission stops preparation green',
+    'insufficient storage admission resets once then records (automatic pre-recording reset)',
     'storage fault overrides preparation with existing red indication',
     'cancelled preparation retains brief refusal then idle off',
     '90-second preparation timeout retains brief refusal then idle off',
@@ -49,5 +49,5 @@ for c,name in enumerate((
     if code:
         print(m.get('Serial',30000)[8:].split(b'\0',1)[0].decode('utf-8','replace'))
     assert code==0,(name,code)
-    assert bytes(m.m.mem_read(m.s['SPI'],len(seed)))==seed
+    if 'automatic pre-recording reset' not in name:assert bytes(m.m.mem_read(m.s['SPI'],len(seed)))==seed
     print('PASS:',name,flush=True)

@@ -10,6 +10,7 @@
 #include "gps_receiver.h"
 #include "ram_observations.h"
 #include "battery_runtime.h"
+#include "storage_policy.h"
 #include <SPI.h>
 #include "field_trace.h"
 #if TACTICPOD_BLE
@@ -88,6 +89,17 @@ bool timeLimited(){return !sessionUnlimited;}
 bool capReached(uint64_t now){return timeLimited() && now-testStartedUs>=captureLimit();}
 uint64_t deadline(){return finishing?stopUs+60000000:timeLimited()?testStartedUs+captureLimit()+60000000:~0ULL;}
 bool resetting=false,resetArmed=false,resetFailed=false;uint32_t resetArmedAt=0;
+// Automatic pre-recording reset. autoRequest: this accepted start came from the physical button (serial and diagnostic
+// starts never reset). autoResetUsed: the single reset this request may run has been spent.
+bool recorderRefresh=false,autoRequest=false,autoResetUsed=false,autoResetting=false,autoCancel=false,scanOnly=false;
+uint32_t resetStartedAt=0;
+// RAM-only diagnostics: cleared by every reboot, never written to flash.
+struct ResetDiag{
+  uint32_t autoDone=0,autoFailed=0,manualDone=0,manualFailed=0,prepFailures=0,lastMs=0;
+  const char *lastKind="none",*lastReason="none",*lastResult="none";
+} resetDiag;
+// Last completed scan of the recording window (valid=false until one finishes, or when the scan faulted unrepairably).
+struct ScanSnapshot{bool valid=false;uint32_t floor=0,next=0;bool epoch=false;} snap;
 bool mutationBlocked(){return owned || pending || dumping || locked || resetting || Recorder::exclusive();}
 #endif
 constexpr uint32_t kUsbExportReadHz=16000000; // Experimental; restore 4000000 for the verified USB baseline.
@@ -157,7 +169,7 @@ bool writeEnable(){select();SPI.transfer(6);deselect();return status(nullptr)==2
 bool eraseStale(void*,uint32_t a){
   // Only the exact head sector the store is probing or preparing may be erased; live sectors lie strictly below it.
   const Tcb3::State st=store.state();
-  if(pageOpen || !(owned || pending) || locked || !store.resetEpoch() || (a&4095) || a<Tcb3::Sector || a>=Tcb3Test::WriteEnd ||
+  if(pageOpen || scanOnly || !(owned || pending) || locked || !store.resetEpoch() || (a&4095) || a<Tcb3::Sector || a>=Tcb3Test::WriteEnd ||
      a!=store.stats.next || (st!=Tcb3::State::Probe && st!=Tcb3::State::Blank))return false;
   if(status(nullptr)!=0 || !FlashSupport::writable() || !writeEnable())return false;
   select();SPI.transfer(0x20);address(a);deselect();return true;
@@ -344,6 +356,10 @@ void storeReport(const char* text,bool includeBusyDetails=false){
   line[lineSize++]='\n';
 }
 void stop(Tcb3::Reason why){
+#if TACTICPOD_REUSABLE
+  if(autoResetting){autoCancel=true;return;} // Never abort a running reset; the start is dropped when it completes.
+  if(pending && !owned)scanOnly=false;
+#endif
   if(pending && !owned){store.cancelScan();pending=false;return;}
   if(!owned)return;
   CompactRecorder::stop();
@@ -351,6 +367,64 @@ void stop(Tcb3::Reason why){
     FieldTrace::note(FieldTrace::Kind::Finalising,millis(),store.stats.session,unsigned(why));
   }else if(why!=Tcb3::Reason::Clean)reason=why;
 }
+#if TACTICPOD_REUSABLE
+void snapshotScan(bool ok){
+  snap.valid=ok;snap.floor=store.floor();snap.epoch=store.resetEpoch()!=0;
+  snap.next=store.stats.next>=Tcb3Test::WriteEnd?Tcb3Test::WriteEnd:store.stats.next<snap.floor?snap.floor:store.stats.next;
+}
+void storageReport(){
+  if(lineAt)return;
+  lineSize=0;
+  auto append=[](const char* p){while(*p && lineSize+1<sizeof(line))line[lineSize++]=*p++;};
+  auto number=[&](uint64_t n){char b[21];unsigned k=20;b[k]=0;do{b[--k]='0'+n%10;n/=10;}while(n);append(b+k);};
+  auto field=[&](const char* name,uint64_t v){append(" ");append(name);append("=");number(v);};
+  // While recording the live allocation pointer is exact; otherwise use the last completed scan.
+  const bool live=owned;
+  const uint32_t floorAddr=live?store.floor():snap.valid?snap.floor:Tcb3Test::WriteStart;
+  uint32_t next=live?store.stats.next:snap.next;
+  const bool known=live||snap.valid;
+  const uint32_t resetFloor=Tcb3::Sector;
+  const auto cap=StoragePolicy::capacity(floorAddr,known?next:floorAddr,Tcb3Test::WriteEnd);
+  append("STORAGE");append(known?live?" source=live":" source=scan":" source=unknown(rescan needed)");
+  field("sector_bytes",Tcb3::Sector);
+  field("total_sectors",cap.totalSectors);field("used_sectors",cap.usedSectors);field("free_sectors",cap.freeSectors);
+  field("total_bytes",uint64_t(cap.totalSectors)*Tcb3::Sector);field("used_bytes",uint64_t(cap.usedSectors)*Tcb3::Sector);
+  field("free_bytes",uint64_t(cap.freeSectors)*Tcb3::Sector);
+  field("est_remaining_s",known?StoragePolicy::secondsFor(cap.freeSectors):0);
+  field("empty_pod_s",StoragePolicy::secondsFor(StoragePolicy::capacity(resetFloor,resetFloor,Tcb3Test::WriteEnd).freeSectors));
+  field("utilisation_bp",known?StoragePolicy::utilisationBasisPoints(cap.usedSectors,cap.totalSectors):0);
+  field("auto_reset_pct",StoragePolicy::AutoResetPercent);
+  field("auto_reset_next",known && cap.usedSectors!=0 && StoragePolicy::overThreshold(cap.usedSectors,cap.totalSectors));
+  field("auto_resets",resetDiag.autoDone);field("auto_reset_failures",resetDiag.autoFailed);
+  field("manual_resets",resetDiag.manualDone);field("manual_reset_failures",resetDiag.manualFailed);
+  field("prep_failures",resetDiag.prepFailures);
+  append(" last_reset=");append(resetDiag.lastKind);append(" last_reason=");append(resetDiag.lastReason);
+  append(" last_result=");append(resetDiag.lastResult);field("last_reset_ms",resetDiag.lastMs);
+  append(" counters=ram_only");
+  line[lineSize++]='\n';
+}
+// Starts the single automatic reset allowed per accepted button start, or refuses without touching flash.
+bool beginAutoReset(const char* why){
+  if(autoResetUsed)return false;
+  autoResetUsed=true;resetDiag.lastKind="auto";resetDiag.lastReason=why;
+  const bool blocked=owned || dumping || locked || resetting || pageOpen || CompactRecorder::capturing() ||
+    RamObservations::capturing() || Recorder::exclusive() || !FlashWriteTest::diagnosticsAllowed() || GpsReceiver::uartScanBusy() ||
+#if TACTICPOD_BLE
+    BleRuntime::active() ||
+#endif
+    !BatteryRuntime::monitor().mayStart(MonotonicClock::now());
+  if(blocked || !storeIdentity()){
+    ++resetDiag.prepFailures;resetDiag.lastResult="refused";return false;
+  }
+  store.begin(port,millis());store.cancelScan(); // Idle store: a scan fault must not show the red fault LED during the reset.
+#if TACTICPOD_BLE
+  Tcb3Session::invalidateBleManifest();
+#endif
+  resetting=autoResetting=true;resetFailed=false;resetStartedAt=millis();resetEngine.begin(resetPort,millis());
+  storeReport("AUTO RESET started; storage preparation, recording starts when it completes");
+  return true;
+}
+#endif
 void stopIfFull(){
   if(owned && !finishing && store.freeDataPages()<=CompactRecorder::pendingPages(Tcb3::Fragment))
     stop(Tcb3::Reason::Full);
@@ -375,6 +449,11 @@ void begin(bool ready){storeImuReady=ready;
   BatteryRuntime::begin();RamObservations::handleCommand("OBS STOP");
 #endif
 }
+#if TACTICPOD_REUSABLE
+bool storagePreparing(){return autoRequest && autoResetUsed && (autoResetting || (pending && !owned && resetDiag.lastResult[0]=='o'));}
+#else
+bool storagePreparing(){return false;}
+#endif
 bool exclusive(){return pending || owned || dumping || locked
 #if TACTICPOD_REUSABLE
   || resetting
@@ -419,7 +498,7 @@ bool guardCommand(const char* p){
   }
   if(!exclusive())return false;
 #if TACTICPOD_REUSABLE
-  if(!strcmp(p,"BAT STATUS"))return false;
+  if(!strcmp(p,"BAT STATUS") || !strcmp(p,"STORAGE STATUS"))return false;
 #endif
   // A latched fault must not hide the flash identity; identityIdle() still waits for the chip to be idle.
   if(!strcmp(p,"DIAG ID") && locked && !pending && !owned && !dumping)return false;
@@ -464,8 +543,18 @@ bool handleCommand(const char* p){
 #if TACTICPOD_BLE
     invalidateBleManifest();
 #endif
-    resetting=true;resetFailed=false;resetEngine.begin(resetPort,millis());
+    resetting=true;resetFailed=false;autoResetting=false;resetStartedAt=millis();resetEngine.begin(resetPort,millis());
+    resetDiag.lastKind="manual";resetDiag.lastReason="RECORD RESET CONFIRM";
     storeReport("RESET started; flash busy until complete");return true;
+  }
+  if(!strcmp(p,"STORAGE STATUS")){
+    // Idle pod: read-only scan first (no erase, no GPS) so the numbers describe the flash now. Otherwise report the last scan.
+    if(!exclusive() && !Recorder::exclusive() && FlashWriteTest::diagnosticsAllowed() && !GpsReceiver::uartScanBusy() &&
+#if TACTICPOD_BLE
+       !BleRuntime::active() &&
+#endif
+       storeIdentity()){scanOnly=true;pending=true;store.begin(port,millis());return true;}
+    storageReport();return true;
   }
 #endif
   if(strncmp(p,"TCB ",4))return false;
@@ -499,7 +588,8 @@ bool handleCommand(const char* p){
   if(!BatteryRuntime::monitor().mayStart(MonotonicClock::now())){storeReport("REFUSED: battery untrusted/low");return true;}
 #endif
 #if TACTICPOD_REUSABLE
-  sessionUnlimited=configuredUnlimited || buttonRequest;buttonRequest=false;
+  sessionUnlimited=configuredUnlimited || buttonRequest;
+  autoRequest=buttonRequest;autoResetUsed=false;autoCancel=false;buttonRequest=false;
   if(!GpsReceiver::prepareRecording()){storeReport("REFUSED: GPS diagnostics busy");return true;}
 #if TACTICPOD_BLE
   invalidateBleManifest();
@@ -515,7 +605,7 @@ bool startFromButton(){
 #if TACTICPOD_BLE
   if(BleRuntime::active())return false;
 #endif
-  if(exclusive())return false;
+  if(exclusive() || resetFailed)return false; // A failed reset stays fail-closed until reboot or a manual reset.
   buttonRequest=true;
   handleCommand("TCB START");
   if(!pending)buttonRequest=false;
@@ -685,16 +775,34 @@ void update(bool allow){
   if(resetting){
     if(allow){
       resetEngine.update(millis());
-      if(resetEngine.done()){
-        resetting=false;storeReport("RESET complete; recordings hidden, storage restarts at sector 1");
-        Recorder::begin(storeImuReady); // Refresh the legacy scan so RECORD READ reflects the reset.
-      }else if(resetEngine.failed()){
-        resetting=false;resetFailed=true;storeReport("FAULT: reset incomplete; recordings fail closed, repeat RECORD RESET");
+      const uint32_t took=millis()-resetStartedAt;
+      const bool done=resetEngine.done(),failed=resetEngine.failed();
+      const bool timedOut=autoResetting && !done && !failed && took>=StoragePolicy::ResetTimeoutMs;
+      if(done || failed || timedOut){
+        resetting=false;resetDiag.lastMs=took;
+        if(done){
+          ++(autoResetting?resetDiag.autoDone:resetDiag.manualDone);resetDiag.lastResult="ok";
+          if(autoResetting){
+            autoResetting=false;recorderRefresh=true;
+            if(autoCancel){autoCancel=false;pending=false;storeReport("RESET complete; recording start cancelled");}
+            else{store.begin(port,millis());storeReport("AUTO RESET complete; rescanning before recording");}
+          }else{
+            storeReport("RESET complete; recordings hidden, storage restarts at sector 1");
+            Recorder::begin(storeImuReady); // Refresh the legacy scan so RECORD READ reflects the reset.
+          }
+        }else{
+          ++(autoResetting?resetDiag.autoFailed:resetDiag.manualFailed);resetDiag.lastResult=timedOut?"timeout":"failed";
+          resetFailed=true;
+          if(autoResetting){autoResetting=false;autoCancel=false;pending=false;++resetDiag.prepFailures;recorderRefresh=true;}
+          storeReport(resetDiag.lastKind[0]=='a'?"REFUSED: automatic reset failed; no recording. Repeat RECORD RESET or reboot"
+                                                              :"FAULT: reset incomplete; recordings fail closed, repeat RECORD RESET");
+        }
       }
     }
     flushLine();
     return;
   }
+  if(recorderRefresh && !pending && !owned){recorderRefresh=false;Recorder::begin(storeImuReady);}
 #endif
   if(!locked)stopIfFull();
 #if TACTICPOD_REUSABLE
@@ -758,10 +866,23 @@ void update(bool allow){
     uint64_t before=MonotonicClock::now();store.update(millis());
     uint64_t elapsed=MonotonicClock::now()-before;if(elapsed>maxServiceUs)maxServiceUs=elapsed;
     if(store.state()==Tcb3::State::Fault){
+#if TACTICPOD_REUSABLE
+      const bool wasFull=store.stats.next>=Tcb3Test::WriteEnd;
+      if(scanOnly){
+        snapshotScan(store.repairableByReset() && wasFull);
+        scanOnly=false;pending=false;store.begin(port,millis());store.cancelScan();storageReport();return;
+      }
+      if(autoRequest && pending && !owned && store.repairableByReset() &&
+         beginAutoReset(wasFull?"storage full":"interrupted reset state")){flushLine();return;}
+#endif
       stop(Tcb3::Reason::Overflow);pending=false;locked=true;storeReport("FAULT: reboot required");
       FieldTrace::note(FieldTrace::Kind::Fault,millis(),store.stats.session);
     }else if(pending && store.state()==Tcb3::State::Idle){
 #if TACTICPOD_REUSABLE
+      snapshotScan(true);
+      if(scanOnly){scanOnly=false;pending=false;storageReport();return;}
+      if(autoRequest && StoragePolicy::decide(store.floor(),store.stats.next,Tcb3Test::WriteEnd,false)==StoragePolicy::Action::Reset &&
+         beginAutoReset("storage over 5% occupied")){flushLine();return;}
       // Conservative raw-fallback admission reserves all headers/footer slots.
       uint32_t blocks=(sessionSeconds+1)/2+1,sectors=sessionUnlimited?UnlimitedMinSectors:(blocks*39+13)/14;
       if(store.stats.next<store.floor() || store.stats.next>=Tcb3Test::WriteEnd ||
@@ -805,6 +926,9 @@ void update(bool allow){
         cleanCompletionPending=(reason==Tcb3::Reason::Clean || reason==Tcb3::Reason::Full) && !locked;
         FieldTrace::note(cleanCompletionPending?FieldTrace::Kind::Complete:FieldTrace::Kind::Fault,millis(),store.stats.session,unsigned(reason));
         owned=false;finishing=false;storeReport(locked?"FAULT: retained compressor buffers":"STOPPED");
+#if TACTICPOD_REUSABLE
+        snapshotScan(true);
+#endif
 #if TACTICPOD_REUSABLE
         if(reason!=Tcb3::Reason::Clean && reason!=Tcb3::Reason::Full)locked=true;
 #endif

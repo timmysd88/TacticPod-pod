@@ -241,10 +241,12 @@ extern "C" unsigned preparationLedCase(unsigned c) {
   }
   for(unsigned n=0;n<1000000 && pending;++n){
     cycle();updateFieldControls();
-    if(pending && !Tcb3Session::faulted() &&
+    if(pending && !Tcb3Session::faulted() && !Tcb3Session::storagePreparing() &&
        green()!=(uint32_t(millis()-acceptedAt)%1000<500))return 117;
   }
   updateFieldControls();
+  // A deliberate start on a pod without room now resets once and records (automatic pre-recording reset).
+  if(c==4)return owned && Tcb3Session::recording() && !pending && !startAttempt && SPI.erases && green() ? 0 : 130;
   if(delayedWake){
     if(!owned || startAttempt || !Tcb3Session::recording() ||
        !GpsProfile::currentVerified() || Serial1.baud!=38400 ||

@@ -7,6 +7,7 @@
 //   Idle / standby / low power   all OFF, no heartbeat
 //   Power on (startup succeeded) 3 x BLUE, 150 ms on / 150 ms off, once
 //   Recording preparation        GREEN, 500 ms on / 500 ms off
+//   Storage preparation          GREEN, 125 ms on / 125 ms off (automatic pre-recording reset in progress)
 //   Recording                    solid GREEN while recording is active
 //   Start refused (existing)     3 x RED, 100 ms on / 100 ms off
 //   Recorder fault (existing)    3 x RED repeating every 2 s
@@ -19,6 +20,7 @@ enum class Color : uint8_t { Off, Blue, Green, Red, Yellow };
 enum class Event : uint8_t { None, PowerOn, StartFailed };
 
 constexpr uint32_t kPowerOnOnMs = 150, kPowerOnOffMs = 150, kPowerOnFlashes = 3;
+constexpr uint32_t kStoragePrepOnMs = 125, kStoragePrepOffMs = 125;
 constexpr uint32_t kPowerOnTotalMs = kPowerOnFlashes * (kPowerOnOnMs + kPowerOnOffMs) - kPowerOnOffMs;
 
 class Scheduler {
@@ -32,8 +34,8 @@ class Scheduler {
   // True while a one-shot pattern is still being shown (keeps the device out of standby).
   bool eventActive() const { return activeEvent != Event::None; }
 
-  // Priority: fault > one-shot events > recording > preparation > off. Never blocks.
-  Color update(uint32_t now, bool fault, bool recording, bool preparing = false) {
+  // Priority: fault > one-shot events > recording > storage preparation > preparation > off. Never blocks.
+  Color update(uint32_t now, bool fault, bool recording, bool preparing = false, bool storagePreparing = false) {
     if (!initialized) {
       initialized = true;
       epoch = now;
@@ -51,6 +53,7 @@ class Scheduler {
       else return burstRed(eventAge);
     }
     if (recording) return Color::Green;
+    if (storagePreparing) return uint32_t(now - epoch) % (kStoragePrepOnMs + kStoragePrepOffMs) < kStoragePrepOnMs ? Color::Green : Color::Off;
     if (preparing) return uint32_t(now - preparationStartedAt) % 1000 < 500 ? Color::Green : Color::Off;
     return Color::Off;
   }

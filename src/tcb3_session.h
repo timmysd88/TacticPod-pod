@@ -19,6 +19,7 @@ bool busy();
 bool flashOwned();
 bool recording();
 bool faulted();
+bool storagePreparing(); // Automatic pre-recording reset or its rescan is running.
 bool takeCleanCompletion();
 bool handleCommand(const char*);
 bool startFromButton();
@@ -60,6 +61,7 @@ inline bool busy(){return false;}
 inline bool flashOwned(){return false;}
 inline bool recording(){return false;}
 inline bool faulted(){return false;}
+inline bool storagePreparing(){return false;}
 inline bool takeCleanCompletion(){return false;}
 inline bool startFromButton(){return false;}
 inline uint32_t freeSectors(){return 0;}
