@@ -267,7 +267,7 @@ void updateFieldControls() {
     return;
   }
 
-  const StatusLed::Color operatingColor = userLed.update(now, Tcb3Session::faulted(), recording, startAttempt);
+  const StatusLed::Color operatingColor = userLed.update(now, Tcb3Session::faulted(), recording, startAttempt, Tcb3Session::storagePreparing());
   setUserLed(batteryIndicator.current()==BatteryIndicator::State::Showing ? batteryColor() : operatingColor);
 }
 

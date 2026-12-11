@@ -109,3 +109,8 @@ reset markers (fail closed, `RECORD RESET` recovers).
 * USB: 256 B FIFO, 31 B room, random room with console noise, and a partly sent status line before `TCB READ`
   give a byte-identical binary export. `DIAG ID` after a latched fault works when idle, waits when the flash is
   busy, and never splices into a half-sent fault line.
+
+## Automatic reset before a new recording
+
+See [automatic-pre-recording-reset.md](automatic-pre-recording-reset.md). The automatic path reuses this exact
+reset engine; only an accepted physical-button start can invoke it.

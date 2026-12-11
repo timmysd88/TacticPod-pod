@@ -66,6 +66,7 @@ public:
   // Lowest address a session may use. A valid reset marker owns sector 0, so sessions begin at sector 1.
   uint32_t floor() const {return Tcb3Test::Reusable && epoch?Sector:Tcb3Test::WriteStart;}
   uint32_t resetEpoch() const {return epoch;}
+  bool repairableByReset() const {return stage==State::Fault && resetRepairable;}
   Stats stats{};
   const char* error=nullptr;
 private:
@@ -77,7 +78,7 @@ private:
   unsigned blankAt=0,pageIndex=1,length=0,offset=0,fragment=0,checkAt=0;
   unsigned io=0,ioOffset=0,recoveredStart=0,verifyAt=0;
   uint32_t verifyCrc=0xffffffffU;
-  bool releasePending=false,scanned=false,transferring=false,sector0Blank=false;
+  bool releasePending=false,scanned=false,transferring=false,sector0Blank=false,resetRepairable=false;
   uint32_t epoch=0;unsigned scanStep=0;
   void endEpochScan();
   void fail(const char*,bool incomplete=false);

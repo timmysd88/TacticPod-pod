@@ -20,6 +20,9 @@ void metadata(uint8_t* p,uint64_t us){
 }
 void Store::fail(const char* why,bool incomplete){
   if(transferring){port.abortPage(port.context);transferring=false;incomplete=true;}
+  // Scan-time states that RECORD RESET repairs: a full partition or a torn/invalid reset marker. Never set mid-session.
+  resetRepairable=Tcb3Test::Reusable && (stage==State::Scan || stage==State::Probe) &&
+    (strstr(why,"repeat RECORD RESET") || !strcmp(why,"recording partition full"));
   error=why;stage=State::Fault;if(incomplete)++stats.incompleteWrites;io=0;
 }
 bool Store::read(uint32_t a,uint8_t* p,unsigned n){
@@ -27,7 +30,7 @@ bool Store::read(uint32_t a,uint8_t* p,unsigned n){
 }
 void Store::begin(Port p,uint32_t now){
   if(transferring)port.abortPage(port.context);
-  port=p;stats=Stats{};error=nullptr;stage=State::Scan;scan=0;started=now;block=nullptr;io=0;releasePending=false;scanned=false;transferring=false;
+  port=p;stats=Stats{};error=nullptr;resetRepairable=false;stage=State::Scan;scan=0;started=now;block=nullptr;io=0;releasePending=false;scanned=false;transferring=false;
   epoch=0;scanStep=0;sector0Blank=false;
   if(Tcb3Test::Append || Tcb3Test::Reusable)blankAt=0;
 }
