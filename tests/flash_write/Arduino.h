@@ -203,6 +203,7 @@ struct MockUart {
   uint8_t writes[256][64] = {};
   size_t writeSizes[256] = {};
   unsigned endCalls = 0, beginCalls = 0;
+  explicit operator bool() const { return baud != 0; }
   void end() {
     if(mockPinLevels[PIN_SERIAL1_TX]!=HIGH)++mockGpsLowParks;
     ++endCalls; baud = 0; mockUarte.ENABLE = 0; mockUarte.RXD.AMOUNT = 0;

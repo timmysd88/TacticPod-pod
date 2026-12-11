@@ -13,7 +13,7 @@ main = (root / "src/main.cpp").read_text()
 assert main.count("startFromButton()") == 1
 body = re.search(r"void setup\(\)\s*\{.*?\n\}\n", main, re.S).group(0)
 assert "startFromButton" not in body and "TCB START" not in body, "boot must never record"
-enter = re.search(r"bool enterStandby\(\)\s*\{.*?\n\}\n", main, re.S).group(0)
+enter = re.search(r"bool enterStandby\([^)]*\)\s*\{.*?\n\}\n", main, re.S).group(0)
 for forbidden in ("VBAT_ENABLE", "PIN_CHARGING_CURRENT", "NRF_POWER", "SYSTEMOFF", "sd_power"):
     assert forbidden not in enter, forbidden
 assert "SYSTEMOFF" not in main and "sd_power_system_off" not in main, "System OFF is intentionally not implemented"

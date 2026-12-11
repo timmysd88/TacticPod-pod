@@ -42,6 +42,47 @@ bool warmBleCache(){
   return manifestCache==ManifestCache::Ready;
 }
 
+extern "C" unsigned chargingBleCase(unsigned fault){
+  BatteryRuntime::injectUsb(true);reusableReceiver.sleeping=true;Serial.connected=true;
+  setup();
+  for(const uint32_t at=millis();!chargingObserver.active() && uint32_t(millis()-at)<9000;)cycle();
+  if(!chargingObserver.active())return __LINE__;
+  if(fault){
+    mockUarte.stuckStop=true;
+    for(const uint32_t at=millis();!chargingFault && uint32_t(millis()-at)<3000;)cycle();
+    if(!chargingFault || !GpsReceiver::bleQuarantined())return __LINE__;
+  }
+  runMs(100);
+  if(!bleGesture.idle())return 1001;
+  if(!fault && !GpsReceiver::bleMonitorPreemptible())return 1002;
+  const unsigned raw=mockUarte.rawWriteCalls;
+  mockButtonLow=true;runMs(120);mockButtonLow=false;runMs(150);
+  mockButtonLow=true;runMs(120);mockButtonLow=false;runMs(100);
+  if(!BleRuntime::active() || !fieldBle.entrySafe || fieldBle.begins!=1)return __LINE__;
+  fieldBle.link=true;runMs(20);
+  for(unsigned n=0;n<100000 && TcbDetail::manifestCache!=TcbDetail::ManifestCache::Ready;++n)
+    Tcb3Session::bleService(16);
+  if(!Tcb3Session::bleBeginList())return __LINE__;
+  for(unsigned n=0;n<10000 && !Tcb3Session::bleListDone();++n)Tcb3Session::bleService(16);
+  if(!Tcb3Session::bleListDone() || Tcb3Session::bleListFailed() ||
+     Tcb3Session::bleSessionCount()!=3)return __LINE__;
+  Tcb3Session::bleFinishList();
+  const auto* entry=Tcb3Session::bleSession(0);
+  if(!entry || !Tcb3Session::bleBeginSession(entry->sessionId,entry->resetEpoch))return __LINE__;
+  for(unsigned n=0;n<10000 && !Tcb3Session::bleTransferDone();++n){
+    Tcb3Session::bleService(16);unsigned length=0;
+    const uint8_t* packet=Tcb3Session::blePacket(length);
+    if(packet){
+      if(usbSize+length>sizeof(usbBytes))return __LINE__;
+      memcpy(usbBytes+usbSize,packet,length);usbSize+=length;Tcb3Session::bleReleasePacket();
+    }
+  }
+  if(!Tcb3Session::bleTransferDone() || Tcb3Session::bleTransferFailed())return __LINE__;
+  Tcb3Session::bleFinishSession();fieldBle.link=false;runMs(30);
+  return mockUarte.rawWriteCalls!=raw || Serial1.beginCalls || Serial1.writeCalls ||
+    !reusableReceiver.sleeping || SPI.programs || SPI.erases || SPI.violations?__LINE__:0;
+}
+
 extern "C" unsigned bleDuringPassiveCase(){
   Serial.connected=true;setup();waitIdle();
   GpsReceiver::prepareRecording();
