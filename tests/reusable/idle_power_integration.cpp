@@ -730,6 +730,7 @@ extern "C" unsigned chargingTxFailureCase(unsigned c) {
   const auto& f=chargingObserver.failure;
   if(f.operation!=(pmreq?Controller::Operation::PmreqTx:Controller::Operation::MonVerTx) ||
      f.phase!=target || f.requested!=size ||
+     !(f.events & Controller::TxStarted) || (f.events & Controller::TxStopped) ||
      bool(f.events & Controller::EndTx)!=(c==2 || c==3))return __LINE__;
   if(c==4 || c==5){
     if(!chargingFault || !chargingObserver.faulted() || f.released ||
