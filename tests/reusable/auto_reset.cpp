@@ -5,7 +5,7 @@
 
 uint32_t autoInfo[48]{};
 char statusText[1024]{};
-uint32_t autoExport=1,autoFault=0,autoCycleCount=3,autoFill=0;
+uint32_t autoExport=1,autoFault=0,autoCycleCount=3,autoFill=0,autoSeconds=2;
 uint32_t policyArgs[8]{};
 
 static void capture(){
@@ -65,7 +65,7 @@ extern "C" unsigned autoPress(unsigned mode){
     }
     autoInfo[7]=accepted;
     if(!owned)return 1;
-    if(!recordSeconds(2))return 2;
+    if(!recordSeconds(autoSeconds))return 2;
     capture();
     if(!exportAll())return 3;
     resetInfo[22]=usbSize;return 0;
@@ -170,10 +170,8 @@ extern "C" unsigned autoCycles(unsigned cycles){
   resetInfo[22]=usbSize;return SPI.violations?4:0;
 }
 extern "C" unsigned policyCase(unsigned){
-  const auto a=StoragePolicy::decide(policyArgs[0],policyArgs[1],policyArgs[2],policyArgs[3],policyArgs[4]!=0,policyArgs[5]?policyArgs[5]:StoragePolicy::TargetSessionSeconds);
-  return a==StoragePolicy::Action::Reset;
+  return StoragePolicy::decide(policyArgs[0],policyArgs[1],policyArgs[2],policyArgs[4]!=0)==StoragePolicy::Action::Reset;
 }
-extern "C" unsigned policyMath(unsigned seconds){return StoragePolicy::sectorsFor(seconds);}
 // LED priorities. Result: 3-bit colour i sampled at t=i*25 ms from the first update with storage preparation active.
 extern "C" unsigned ledCase(unsigned mode){
   StatusLed::Scheduler led;unsigned out=0;

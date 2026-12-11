@@ -392,8 +392,9 @@ void storageReport(){
   field("free_bytes",uint64_t(cap.freeSectors)*Tcb3::Sector);
   field("est_remaining_s",known?StoragePolicy::secondsFor(cap.freeSectors):0);
   field("empty_pod_s",StoragePolicy::secondsFor(StoragePolicy::capacity(resetFloor,resetFloor,Tcb3Test::WriteEnd).freeSectors));
-  field("target_s",StoragePolicy::TargetSessionSeconds);field("required_sectors",StoragePolicy::RequiredSectors);
-  field("fits_target",known && cap.freeSectors>=StoragePolicy::RequiredSectors);
+  field("utilisation_bp",known?StoragePolicy::utilisationBasisPoints(cap.usedSectors,cap.totalSectors):0);
+  field("auto_reset_pct",StoragePolicy::AutoResetPercent);
+  field("auto_reset_next",known && cap.usedSectors!=0 && StoragePolicy::overThreshold(cap.usedSectors,cap.totalSectors));
   field("auto_resets",resetDiag.autoDone);field("auto_reset_failures",resetDiag.autoFailed);
   field("manual_resets",resetDiag.manualDone);field("manual_reset_failures",resetDiag.manualFailed);
   field("prep_failures",resetDiag.prepFailures);
@@ -880,8 +881,8 @@ void update(bool allow){
 #if TACTICPOD_REUSABLE
       snapshotScan(true);
       if(scanOnly){scanOnly=false;pending=false;storageReport();return;}
-      if(autoRequest && StoragePolicy::decide(store.floor(),store.stats.next,Tcb3Test::WriteEnd,Tcb3::Sector,false)==StoragePolicy::Action::Reset &&
-         beginAutoReset("insufficient capacity for target session")){flushLine();return;}
+      if(autoRequest && StoragePolicy::decide(store.floor(),store.stats.next,Tcb3Test::WriteEnd,false)==StoragePolicy::Action::Reset &&
+         beginAutoReset("storage over 5% occupied")){flushLine();return;}
       // Conservative raw-fallback admission reserves all headers/footer slots.
       uint32_t blocks=(sessionSeconds+1)/2+1,sectors=sessionUnlimited?UnlimitedMinSectors:(blocks*39+13)/14;
       if(store.stats.next<store.floor() || store.stats.next>=Tcb3Test::WriteEnd ||

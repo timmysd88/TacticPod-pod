@@ -113,4 +113,4 @@ reset markers (fail closed, `RECORD RESET` recovers).
 ## Automatic reset before a new recording
 
 See [automatic-pre-recording-reset.md](automatic-pre-recording-reset.md). The automatic path reuses this exact
-reset engine; only an accepted physical-button start can invoke it.
+reset engine; only an accepted physical-button start with more than 5% of storage occupied can invoke it.

@@ -10,7 +10,8 @@ seed=(ROOT/'tests/reusable/fixtures/physical-three-sessions.bin').read_bytes()
 elf=compile('tests/reusable/auto_reset.cpp','auto-reset-tests',
     ('tests/recording','tests/flash_write','lib/TinyGPSPlus/src'),(ROOT/'lib/TinyGPSPlus/src/TinyGPS++.cpp',))
 FLASH=0x1000000;SECTOR=4096;TOTAL=4094
-TARGET=3600;REQUIRED=(TARGET*2994+3023)//3024+1
+PCT=5;LIMIT=TOTAL*PCT//100  # 204 live sectors = 4.98%; 205 = 5.01%
+def over(used,total):return used*100>total*PCT
 def machine(data=None):
     m=Native(elf);m.call('reusableInit')
     m.m.mem_write(m.s['SPI'],seed if data is None else bytes(data));return m
@@ -35,8 +36,8 @@ def pod(n):
 blank=bytearray(b'\xff'*FLASH);blank[0xfff000:]=b'\xa5'*4096;blank=bytes(blank)
 print('PASS: pod images built from a real reset and recording',flush=True)
 
-def press(img,mode=0,fault=0,fill=0,export=1):
-    m=machine(img);m.word('autoExport',export);m.word('autoFault',fault);m.word('autoFill',fill);code=call(m,'autoPress',mode);return m,code,A(m)
+def press(img,mode=0,fault=0,fill=0,export=1,seconds=2):
+    m=machine(img);m.word('autoSeconds',seconds);m.word('autoExport',export);m.word('autoFault',fault);m.word('autoFill',fill);code=call(m,'autoPress',mode);return m,code,A(m)
 def unchanged(m,img):return image(m)==img
 
 # 1. Normal operation ------------------------------------------------------------------------------------------
@@ -46,16 +47,27 @@ for name,img,old in (('blank pod',blank,0),('legacy pod (no reset marker, old se
     ss=sessions(m);assert len(ss)==old+1 and ss[-1]['status']=='complete',(name,[s['session_id'] for s in ss])
 print('PASS: empty pods start without an unnecessary reset (no erase, no preparing LED)',flush=True)
 
-m,code,a=press(pod(300),export=0);assert code==0,code
+m,code,a=press(pod(LIMIT),export=0);assert code==0,code
 assert a[10]==0 and a[15]==0 and not a[1],a
-after=image(m);assert after[:4]==b'TPR3' and after[SECTOR:301*SECTOR]==pod(300)[SECTOR:301*SECTOR],'previous recordings preserved'
-assert after[301*SECTOR:301*SECTOR+4]==b'TPH3' and a[22]==0 and a[30]==302*SECTOR,'new session appended after the preserved ones'
-print('PASS: sufficient remaining capacity keeps previous recordings; new session appended in the same epoch',flush=True)
+after=image(m);assert after[:4]==b'TPR3' and after[SECTOR:(LIMIT+1)*SECTOR]==pod(LIMIT)[SECTOR:(LIMIT+1)*SECTOR],'previous recordings preserved'
+assert after[(LIMIT+1)*SECTOR:(LIMIT+1)*SECTOR+4]==b'TPH3' and a[22]==0 and a[30]==(LIMIT+2)*SECTOR,'new session appended after the preserved ones'
+print('PASS: occupancy at or below 5%% keeps previous recordings; new session appended in the same epoch (%d of %d sectors)'%(LIMIT,TOTAL),flush=True)
 
-edge=TOTAL-REQUIRED  # live sectors leaving exactly the required free sectors
-m,code,a=press(pod(edge),export=0);assert code==0 and a[15]==0 and a[10]==0,('exactly enough',code,a)
-m,code,a=press(pod(edge+1),export=0);assert code==0 and a[15]==1 and a[1] and not a[2],('one sector short',code,a)
-print('PASS: boundary: %d free sectors starts, %d free sectors resets once (required %d)'%(REQUIRED,REQUIRED-1,REQUIRED),flush=True)
+for used,expect in ((0,0),(1,0),(LIMIT,0),(LIMIT+1,1),(246,1),(TOTAL//2,1),(TOTAL,1)):
+    assert over(used,TOTAL)==bool(expect)
+    m,code,a=press(pod(used) if used else blank,export=0);assert code==0,(used,code,a)
+    assert a[15]==expect and bool(a[1])==bool(expect),(used,expect,a)
+    if expect:assert image(m)[:4]==b'TPR3' and a[22]==0
+    print('  %4d live sectors = %5.2f%% -> %s'%(used,used*100/TOTAL,'reset then record' if expect else 'preserve and record'))
+print('PASS: boundary: %d sectors (4.98%%) preserves, %d sectors (5.01%%) resets once; empty, 6%%, 50%% and full behave'%(LIMIT,LIMIT+1),flush=True)
+
+# Revoked (stale) sectors from a previous epoch are not occupied: after an automatic reset the stale run stays physically
+# programmed above the new live data, yet the next start must preserve the new recording instead of resetting again.
+m,code,a=press(pod(600),export=0);assert code==0 and a[15]==1
+after=image(m)
+stale=sum(1 for i in range(3,601) if after[i*SECTOR:i*SECTOR+4]==b'TPH3');assert stale>400,stale
+m,code,a=press(after,export=0);assert code==0 and a[15]==0 and not a[1],('stale sectors counted as occupied',a)
+print('PASS: logically revoked sectors (%d still programmed) are not counted as occupied; no repeat reset'%stale,flush=True)
 
 timing={}
 for name,n in (('insufficient (600 live sectors)',600),('full pod (4094 live sectors)',TOTAL)):
@@ -67,6 +79,13 @@ for name,n in (('insufficient (600 live sectors)',600),('full pod (4094 live sec
     assert a[10]>=1 and image(m)[:4]==b'TPR3'
     timing[name]=(a[19],a[5]);print('  %s: reset+rescan %d passes, reset %d ms (simulated clock)'%(name,a[5],a[19]))
 print('PASS: insufficient and full pods reset once automatically and start recording without a second press; old sessions hidden',flush=True)
+
+# Recording straight after the automatic reset runs on lazily erased sectors: no lost samples, no corruption.
+m,code,a=press(pod(TOTAL),seconds=20);assert code==0 and a[15]==1 and a[10]>=1,(code,a)
+ss=sessions(m);s0=ss[-1]
+assert len(ss)==1 and s0['status']=='complete' and not s0['issues'] and s0['footer']['lost']==[0]*4 and s0['footer']['rejected']==0,(s0['footer'],s0['issues'])
+assert not a[12] and a[13]==0 and a[14]==0 and s0['metadata'].get('reset_epoch')==2
+print('PASS: 20 s recording into lazily erased sectors right after an automatic reset: complete, zero lost/rejected samples, %d lazy erases'%a[10],flush=True)
 
 # 2. Consecutive match cycles.
 m=machine(pod(600));m.word('autoFill',600);assert call(m,'autoCycles',2)==0;a=A(m)
@@ -81,31 +100,24 @@ print('PASS: three consecutive cycles: automatic resets only when needed (counts
 
 # 3. Capacity policy across flash sizes and targets (pure arithmetic compiled from src/storage_policy.h).
 pm=machine()
-def policy(floor,nxt,end,reset_floor,recoverable=False,target=0):
-    for i,v in enumerate((floor,nxt,end,reset_floor,int(recoverable),target)):pm.word('policyArgs',v) if False else pm.m.mem_write(pm.s['policyArgs']+4*i,struct.pack('<I',v))
+def policy(floor,nxt,end,recoverable=False):
+    for i,v in enumerate((floor,nxt,end,0,int(recoverable))):pm.m.mem_write(pm.s['policyArgs']+4*i,struct.pack('<I',v))
     return call(pm,'policyCase')
-def sectors(sec):return call(pm,'policyMath',sec)
-assert sectors(TARGET)==REQUIRED==3566,sectors(TARGET)
-rate=2994
 for mib in (4,8,16,32,64):
     end=mib*1024*1024-0x1000;total=(end-0x1000)//SECTOR
-    empty_min=(total-1)*3024//rate//60
-    r=lambda used,target=0:policy(0x1000,0x1000+used*SECTOR,end,0x1000,False,target)
-    assert r(0)==0,'empty pod never resets'
-    if total-1>=REQUIRED:
-        assert r(total-REQUIRED)==0 and r(total-REQUIRED+1)==1 and r(total)==1,mib
-    else:
-        # Target larger than an empty pod: reset only while it frees more space, so it cannot repeat or loop.
-        assert r(1)==1 and r(total)==1,mib
-    print('  %2d MiB flash: %5d sectors, conservative empty-pod capacity %3d min; 60 min target %s'%(
-        mib,total,empty_min,'fits' if total-1>=REQUIRED else 'EXCEEDS hardware (empty pod starts, reports limit)'))
-# Target above total capacity: the empty-pod rule starts without reset; with data, reset is allowed once.
-assert policy(0x1000,0x1000,0x1000000-0x1000,0x1000,False,100*3600)==0
-assert policy(0x1000,0x1000+5*SECTOR,0x1000000-0x1000,0x1000,False,100*3600)==1
-assert policy(0x1000,0x1000+5*SECTOR,0x1000000-0x1000,0x1000,True,0)==1,'unrepairable scan state asks for reset'
-assert policy(0x39000,0x39000,0xfff000,0x1000,False,0)==0,'no-marker pod with only protected data starts'
-assert policy(0x39000,0x39000+100*SECTOR,0xfff000,0x1000,False,0)==0
-print('PASS: capacity policy across 4-64 MiB windows, target above capacity, empty-pod rule (no repeated or impossible resets)',flush=True)
+    r=lambda used:policy(0x1000,0x1000+used*SECTOR,end)
+    first=total*PCT//100+1  # smallest allocation strictly above 5%
+    assert r(0)==0 and r(first-1)==0 and r(first)==1 and r(total)==1,mib
+    assert not over(first-1,total) and over(first,total)
+    print('  %2d MiB flash: %5d usable sectors; %5d preserves (%.3f%%), %5d resets (%.3f%%)'%(mib,total,first-1,(first-1)*100/total,first,first*100/total))
+# Exactly 5.000%: a 4000-sector window (20 sectors per 1%) puts 200 sectors exactly on the threshold.
+assert policy(0x1000,0x1000+200*SECTOR,0x1000+4000*SECTOR)==0 and policy(0x1000,0x1000+201*SECTOR,0x1000+4000*SECTOR)==1
+# Reserved sectors are outside the window: no-marker floor 0x39000 and the final reserved sector 0xFFF000 are not counted.
+tot=(0xfff000-0x39000)//SECTOR;assert tot==4038
+assert policy(0x39000,0x39000,0xfff000)==0
+f=tot*PCT//100;assert policy(0x39000,0x39000+f*SECTOR,0xfff000)==0 and policy(0x39000,0x39000+(f+1)*SECTOR,0xfff000)==1
+assert policy(0x1000,0x1000+5*SECTOR,0x1000000-0x1000,True)==1,'unrepairable scan state asks for reset'
+print('PASS: 5% threshold policy: exact integer boundary on 4-64 MiB windows, exact 5.000%, reserved sectors excluded, empty pod never resets',flush=True)
 
 # 4. Protection: nothing is erased unless an accepted button start asks for it.
 full=pod(TOTAL)
@@ -157,13 +169,16 @@ print('PASS: power cut at %d points of the whole sequence; every reboot recovers
 def status(img,fill=0):
     m,code,a=press(img,7,0,fill);assert code==0,code;text=m.get('statusText',1024).split(b'\0')[0].decode()
     f=dict(re.findall(r'(\w+)=(\S+)',text));return m,a,f,text
-m,a,f,text=status(pod(300));assert f['total_sectors']=='4094' and f['used_sectors']=='300' and f['free_sectors']=='3794' and f['source']=='scan',text
-assert f['target_s']=='3600' and f['fits_target']=='1' and f['est_remaining_s']==str((3794-1)*3024//2994) and f['counters']=='ram_only',text
-assert a[10]==0 and a[11]==0 and not a[26] and unchanged(m,pod(300)) and not a[24],'STORAGE STATUS is read-only'
-m,a,f,text=status(pod(TOTAL));assert f['free_sectors']=='0' and f['fits_target']=='0' and f['est_remaining_s']=='0',text
-m,a,f,text=status(blank);assert f['used_sectors']=='0' and f['source']=='scan',text
+m,a,f,text=status(pod(100));assert f['total_sectors']=='4094' and f['used_sectors']=='100' and f['free_sectors']=='3994' and f['source']=='scan',text
+assert f['utilisation_bp']=='244' and f['auto_reset_pct']=='5' and f['auto_reset_next']=='0' and f['counters']=='ram_only',text
+assert f['est_remaining_s']==str((3994-1)*3024//2994) and 'target_s' not in f and 'fits_target' not in f and 'required_sectors' not in f,text
+assert a[10]==0 and a[11]==0 and not a[26] and unchanged(m,pod(100)) and not a[24],'STORAGE STATUS is read-only'
+m,a,f,text=status(pod(LIMIT));assert f['auto_reset_next']=='0',text
+m,a,f,text=status(pod(LIMIT+1));assert f['auto_reset_next']=='1' and f['utilisation_bp']=='500',text
+m,a,f,text=status(pod(TOTAL));assert f['free_sectors']=='0' and f['auto_reset_next']=='1' and f['utilisation_bp']=='10000' and f['est_remaining_s']=='0',text
+m,a,f,text=status(blank);assert f['used_sectors']=='0' and f['source']=='scan' and f['auto_reset_next']=='0' and f['utilisation_bp']=='0',text
 m,a,f,text=status(full,2);assert f['auto_resets']=='1' and f['last_reset']=='auto' and f['last_result']=='ok' and f['manual_resets']=='0' and int(f['last_reset_ms'])>0,text
-assert f['last_reason']=='insufficient' or 'storage' in text or 'capacity' in text
+assert f['last_reason']=='storage',text
 m,a,f,text=status(pod(600),4);assert f['manual_resets']=='1' and f['auto_resets']=='0' and f['last_reset']=='manual',text
 m,a,f,text=status(pod(600),3);assert f['source']=='live',text
 broken=bytearray(pod(600));broken[0:4]=b'\0\0\0\0'
