@@ -177,7 +177,9 @@ class Controller {
   }
   void send(unsigned size,uint32_t now) {
     txSize=size;txPending=true;at=now;
-    NRF_UARTE0->EVENTS_ENDTX=NRF_UARTE0->EVENTS_TXSTARTED=NRF_UARTE0->EVENTS_TXSTOPPED=0;
+    NRF_UARTE0->EVENTS_ENDTX=0;
+    NRF_UARTE0->EVENTS_TXSTARTED=0;
+    NRF_UARTE0->EVENTS_TXSTOPPED=0;
     NRF_UARTE0->TXD.PTR=uint32_t(reinterpret_cast<uintptr_t>(tx));
     NRF_UARTE0->TXD.MAXCNT=size;NRF_UARTE0->TASKS_STARTTX=1;
   }
