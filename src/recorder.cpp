@@ -9,6 +9,7 @@
 #include "tcb3_session.h"
 #include "tcb3_test_limits.h"
 #include "imu_config.h"
+#include "recording_profile.h"
 
 namespace {
 using namespace RecordFormat;
@@ -233,7 +234,11 @@ bool handleCommand(const char* line) {
     if (exportHidden) Serial.println("END_RECORD_CSV");
     return true;
   }
-  if (!imuAvailable) { Serial.println("RECORD START refused: IMU initialisation failed."); return true; }
+  if (!imuAvailable) {
+    Serial.println(RecordingProfile::kImuRecording ? "RECORD START refused: IMU initialisation failed."
+                                                   : "RECORD START refused: GPS-only firmware has no IMU recording; use TCB START.");
+    return true;
+  }
   if (nextSector >= kEnd) { Serial.println("Recording area full. Export first; overwrite requires RECORD ERASE then RECORD ERASE CONFIRM."); return true; }
   if (!identity()) { fault("JEDEC changed before recording"); return true; }
 #if TACTICPOD_BLE && TACTICPOD_REUSABLE

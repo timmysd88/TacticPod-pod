@@ -18,6 +18,7 @@ paths.append('tests/reusable/ble_cache_tests.py')
 paths.append('tests/reusable/fast_discovery_production_tests.py')
 paths.append('tests/device_identity/run_tests.py')
 paths.append('tests/reusable/idle_power_tests.py')
+paths.append('tests/reusable/gps_only_tests.py')
 paths.append('tests/reusable/idle_throughput_tests.py')
 results={}
 for path in paths:

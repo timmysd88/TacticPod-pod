@@ -20,6 +20,7 @@
 #include "flash_power.h"
 #include "field_trace.h"
 #include "imu_config.h"
+#include "recording_profile.h"
 #include "device_identity.h"
 #include "tcb3_test_limits.h"
 #if TACTICPOD_REUSABLE
@@ -46,7 +47,7 @@ namespace {
 #if !TACTICPOD_REUSABLE
 constexpr unsigned long kLedIntervalMs = 1000;
 #endif
-constexpr unsigned long kReadingIntervalMs = 100;
+constexpr unsigned long kReadingIntervalMs = RecordingProfile::kIdleTickMs;
 constexpr uint8_t kFlashCsPin = 2;  // XIAO D2; SPI defaults: D8/D9/D10.
 constexpr uint32_t kFlashClockHz = 1000000;
 LSM6DS3 imu(I2C_MODE, 0x6A);
@@ -86,6 +87,22 @@ int beginImu() {
   }
   return IMU_SUCCESS;
 }
+// CTRL1_XL / CTRL2_G = 0 is the sensor's lowest-power (power-down) state.
+void imuPowerDown() {
+  imu.writeRegister(0x10, 0);  // CTRL1_XL: accelerometer power-down.
+  imu.writeRegister(0x11, 0);  // CTRL2_G: gyroscope power-down.
+}
+// GPS-only builds never sample the IMU. Initialising it is a diagnostic probe only; the sensor is always
+// returned to power-down. A failed probe is reported by the factory diagnostic but never blocks recording.
+int probeImuAndPowerDown() {
+  const int status = beginImu();
+  imuPowerDown();
+  return status;
+}
+// Recording needs a working sensor only in the 100 Hz profile.
+bool recordingSensorsReady() { return RecordingProfile::kImuRecording ? imuReady : true; }
+// Legacy V1 recording stores IMU samples, so it is only offered when the IMU is actually sampled.
+bool legacyImuRecordingAvailable() { return RecordingProfile::kImuRecording && imuReady; }
 #if TACTICPOD_REUSABLE
 static_assert(PIN_A0 == 0, "Record button must use XIAO D0/P0.02");
 PhysicalButton::StateMachine physicalButton;
@@ -136,10 +153,7 @@ bool enterStandby(bool allowGpsQuarantine=false) {
   if (!(allowGpsQuarantine && GpsReceiver::bleQuarantined()) && !GpsReceiver::suspend()) {
     FlashPower::release(flash); return false;
   }
-  if (imuReady) {
-    imu.writeRegister(0x10, 0);  // CTRL1_XL: accelerometer power-down.
-    imu.writeRegister(0x11, 0);  // CTRL2_G: gyroscope power-down.
-  }
+  if (imuReady) imuPowerDown();
   MonotonicClock::suspend();
   setUserLed(StatusLed::Color::Off);
   return true;
@@ -151,13 +165,15 @@ void leaveStandby(uint32_t now, bool wakeGps) {
   FlashIo flash;
   FlashPower::release(flash);
   if(wakeGps)GpsReceiver::resume();
-  const bool wasReady = imuReady;
-  imuStatus = beginImu();
-  imuReady = imuStatus == 0;
-  if (imuReady != wasReady) {
-    Recorder::begin(imuReady);
-    Tcb3Session::begin(imuReady);
-  }
+  if (RecordingProfile::kImuRecording) {
+    const bool wasReady = imuReady;
+    imuStatus = beginImu();
+    imuReady = imuStatus == 0;
+    if (imuReady != wasReady) {
+      Recorder::begin(legacyImuRecordingAvailable());
+      Tcb3Session::begin(recordingSensorsReady());
+    }
+  }  // GPS-only: the IMU stays powered down across standby; only the factory diagnostic wakes it.
   lastReadingMs = millis();
   standbyPolicy.wake(now);
 }
@@ -778,6 +794,9 @@ void requestFactory() {
   }
   factory=FactorySnapshot{};
   factory.idAvailable=DeviceIdentity::read(factory.id);
+  if(!RecordingProfile::kImuRecording){ // Temporary diagnostic power-up, then back to power-down.
+    imuStatus=probeImuAndPowerDown();imuReady=imuStatus==0;
+  }
   factory.imu=imuReady;factory.imuResult=imuStatus;
   factory.gps=GpsReceiver::diagnosticStatus();
   factory.recorderStage=Recorder::diagnosticStage();
@@ -847,10 +866,10 @@ void setup() {
   }
 #endif
   // Seeed's library enables IMU power and selects Wire1 via the build flag.
-  imuStatus = beginImu();
+  imuStatus = RecordingProfile::kImuRecording ? beginImu() : probeImuAndPowerDown();
   imuReady = (imuStatus == 0);
-  Recorder::begin(imuReady);  // Read-only recovery scan; recording stays OFF.
-  Tcb3Session::begin(imuReady);
+  Recorder::begin(legacyImuRecordingAvailable());  // Read-only recovery scan; recording stays OFF.
+  Tcb3Session::begin(recordingSensorsReady());
 #if TACTICPOD_REUSABLE
   // Startup indication only after a successful startup: IMU ready and no recorder fault.
   const bool showPowerOn =
@@ -859,7 +878,7 @@ void setup() {
 #else
     true;
 #endif
-  if (showPowerOn && imuReady && !Tcb3Session::faulted()) userLed.notify(StatusLed::Event::PowerOn, millis());
+  if (showPowerOn && recordingSensorsReady() && !Tcb3Session::faulted()) userLed.notify(StatusLed::Event::PowerOn, millis());
 #endif
 }
 
@@ -914,7 +933,7 @@ void loop() {
   }
   const bool recording = Recorder::recording();
   const bool highRate = recording || RamObservations::fastImu();
-  const unsigned long sampleIntervalMs = highRate ? 10 : kReadingIntervalMs;
+  const unsigned long sampleIntervalMs = highRate ? RecordingProfile::kRecordingTickMs : kReadingIntervalMs;
   if (highRate != wasRecording) {
     lastReadingMs = now - sampleIntervalMs;
     wasRecording = highRate;
@@ -934,6 +953,13 @@ void loop() {
   if (highRate && now - lastReadingMs >= 2 * sampleIntervalMs)
     Tcb3Session::noteMissed((now - lastReadingMs) / sampleIntervalMs - 1);
   lastReadingMs = now;
+  if (!RecordingProfile::kImuRecording) {
+    // GPS-only: no acquisition. The tick still drives compression/flash service so slack and the
+    // missed-deadline watchdog above keep their 100 Hz-profile timing.
+    CompactRecorder::update();
+    Tcb3Session::update();
+    return;
+  }
   if (!imuReady) {
     // Show failures once per serial connection, even with streaming disabled.
     if (Serial && !imuFailureReported && !Recorder::exporting()) {

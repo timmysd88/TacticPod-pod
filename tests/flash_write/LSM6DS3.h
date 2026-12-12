@@ -46,6 +46,7 @@ struct LSM6DS3 {
   }
   int writeRegister(uint8_t reg, uint8_t value) {
     if ((reg == 0x10 || reg == 0x11) && value == 0) { mockImuOn = false; ++mockImuPowerDowns; }
+    if (reg == 0x10) mockImuCtrl1Xl = value; else if (reg == 0x11) mockImuCtrl2G = value;
     return 0;
   }
   int16_t readRawAccelX() { ++mockImuAxisReads; mockSubUs += mockImuReadCostUs; return simulatedAxis(0,100); }
