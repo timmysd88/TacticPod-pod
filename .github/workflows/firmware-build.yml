@@ -108,7 +108,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: tacticpod-firmware-${{ github.sha }}
+          name: tacticpod-research-validation-${{ github.sha }}
           path: dist/*
           if-no-files-found: warn
           retention-days: 30
