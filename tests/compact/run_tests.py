@@ -176,7 +176,7 @@ def main():
     (fixtures/'stillness.tcb3').write_bytes(frame)
     (fixtures/'stillness.v2wire').write_bytes(bench.canonical(records))
     (fixtures/'manifest.json').write_text(json.dumps({'source':'existing storage_benchmark stillness seed, first 2s',
-                 'frame_sha256':hashlib.sha256(frame).hexdigest(),'raw_sha256':hashlib.sha256(bench.canonical(records)).hexdigest()},indent=2)+'\n')
+                 'frame_sha256':hashlib.sha256(frame).hexdigest(),'raw_sha256':hashlib.sha256(bench.canonical(records)).hexdigest()},indent=2)+'\n',newline='\n')
     for at in range(len(frame)):
         damaged=bytearray(frame);damaged[at]^=1
         try:decode_frame(damaged)

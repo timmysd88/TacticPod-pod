@@ -2,6 +2,13 @@
 
 Arduino / PlatformIO IMU test for the original Seeed Studio XIAO nRF52840 Sense.
 
+## Production and research firmware
+
+`main` defaults to the GPS-only BLE production build. The `research/imu-100hz`
+branch defaults to the 100 Hz IMU BLE build. Both retain USB downloads, factory
+diagnostics and the existing recording format. See the [build, upload, release,
+rollback and branch synchronisation instructions](docs/gps-only-recording.md).
+
 ## Reusable USB idle power
 
 Reusable USB/BLE builds keep a suspended GPS asleep when USB wakes the system.

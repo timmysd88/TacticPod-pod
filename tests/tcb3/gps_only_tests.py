@@ -44,6 +44,6 @@ assert s['metadata']['imu_hz']==100 and s['metadata']['imu_odr_hz']==104 and s['
 print('PASS: default build still declares 100 Hz / 104 Hz ODR and records IMU observations',flush=True)
 import re
 ini=(ROOT/'platformio.ini').read_text();sections=dict(re.findall(r'^\[env:([^\]]+)\]\n(.*?)(?=^\[|\Z)',ini,re.S|re.M))
-gps_only={k for k in sections if k.endswith('_gps_only')};assert gps_only=={'tacticpod_reusable_usb_gps_only','tacticpod_reusable_ble_gps_only'},gps_only
+gps_only={k for k in sections if k.endswith('_gps_only')};assert gps_only=={'tacticpod_reusable_usb_gps_only','tacticpod_reusable_ble_gps_only','tacticpod_reusable_ble_50ma_gps_only'},gps_only
 for k,v in sections.items():assert ('-DTACTICPOD_PROFILE_GPS_ONLY=1' in v)==(k in gps_only),k
 print('PASS: only the explicit _gps_only environments select the GPS-only profile',flush=True)
