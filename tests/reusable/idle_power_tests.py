@@ -1,6 +1,6 @@
 """Off-device production protocol/ADC integration; never opens a serial device."""
 from pathlib import Path
-import struct,sys
+import os,struct,sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tcb3'))
 from native import Native,compile,ROOT
 from tcb3_decode import decode_image,decode_packets
@@ -12,9 +12,20 @@ names=('normal 38400 wake','9600 RAM-only baud recovery with lost ACK','missing 
 for c,name in enumerate(names):
     m=Native(elf);code=m.call('powerCase',c);assert code==0,(name,code)
     print('PASS:',name,flush=True)
-elf=compile('tests/reusable/idle_power_integration.cpp','idle-power-integration',
+# The GPS-only runner selects the compile-time profile harness; the default stays the 100 Hz production build.
+harness=os.environ.get('TACTICPOD_IDLE_POWER_HARNESS','idle_power_integration')
+elf=compile('tests/reusable/'+harness+'.cpp',harness.replace('_','-'),
             ('tests/recording','tests/flash_write','lib/TinyGPSPlus/src'),
             (ROOT/'lib/TinyGPSPlus/src/TinyGPS++.cpp',))
+if harness.endswith('gps_only_integration'):
+    # GPS-only profile: after every successful case the IMU must have stayed powered down and never been read.
+    _call=Native.call
+    def call(self,name,arg=0,limit=2000000000):
+        result=_call(self,name,arg,limit)
+        if result==0 and isinstance(name,str) and name.endswith('Case') and name!='powerCase':
+            assert _call(self,'gpsOnlyImuQuiet')==1,('IMU not quiet',name,arg)
+        return result
+    Native.call=call
 seed=(ROOT/'tests/reusable/fixtures/physical-three-sessions.bin').read_bytes()
 names=('actual PMREQ, flash sleep and full profile admission','factory baud and lost RAM profile recovery',
        'failed wake blocks capture, explicit retry recovers','baud rejection blocks capture, explicit retry recovers',

@@ -11,6 +11,7 @@
 #include "ram_observations.h"
 #include "battery_runtime.h"
 #include "storage_policy.h"
+#include "recording_profile.h"
 #include <SPI.h>
 #include "field_trace.h"
 #if TACTICPOD_BLE
@@ -895,6 +896,7 @@ void update(bool allow){
       RamObservations::handleCommand("OBS STOP");batteryWarningRecorded=false;
 #endif
       uint8_t m[Tcb3::MetadataBytes];Tcb3::metadata(m,MonotonicClock::now());
+        RecordingProfile::applyToMetadata(m);
 #ifdef NRF_FICR
       DeviceIdentity::Id identity;
       DeviceIdentity::read(identity);

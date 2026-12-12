@@ -9,6 +9,7 @@
 #include "compact_recorder.h"
 #include "tcb3_session.h"
 #include "tcb3_test_limits.h"
+#include "recording_profile.h"
 #include "field_trace.h"
 #include "device_identity.h"
 #include "flash_write_test.h"
@@ -132,6 +133,11 @@ bool handleCommand(const char* line) {
     return true;
   }
   if (Recorder::handleCommand(line)) return true;
+  if (!RecordingProfile::kImuRecording && (strcmp(line, "IMU ON") == 0 || strcmp(line, "IMU OFF") == 0)) {
+    consoleFlags.printImu = false;
+    Serial.println("IMU unavailable: GPS-only firmware keeps the IMU powered down; FACTORY DIAG tests it.");
+    return true;
+  }
   if (strcmp(line, "IMU ON") == 0) {
     consoleFlags.printImu = true;
     Serial.println("IMU printing ON at 10 Hz; recording acquisition stays at 100 Hz.");

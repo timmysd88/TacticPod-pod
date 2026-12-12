@@ -1,11 +1,14 @@
-import sys,json,struct,hashlib
+import os,sys,json,struct,hashlib
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tcb3'))
 from native import ROOT,Native,compile
 from tcb3_decode import decode_packets,decode_image
 seed=(ROOT/'tests/reusable/fixtures/physical-three-sessions.bin').read_bytes()
 assert len(seed)==0x39000 and hashlib.sha256(seed).hexdigest()=='b9ad38d83ac27a61a79bf58cbbba68cc44a03d6dddeebcf287d9166eb76fb6f6'
-elf=compile('tests/reusable/integration.cpp','reusable-integration-tests',
+# TACTICPOD_INTEGRATION_HARNESS=integration_gps_only reruns the lifecycle cases under the GPS-only profile.
+harness=os.environ.get('TACTICPOD_INTEGRATION_HARNESS','integration')
+GPS_ONLY=harness.endswith('gps_only')
+elf=compile('tests/reusable/'+harness+'.cpp','reusable-'+harness.replace('_','-')+'-tests',
     ('tests/recording','tests/flash_write','lib/TinyGPSPlus/src'),(ROOT/'lib/TinyGPSPlus/src/TinyGPS++.cpp',))
 def machine(data=seed):
     m=Native(elf);m.call('reusableInit');m.m.mem_write(m.s['SPI'],data);return m
