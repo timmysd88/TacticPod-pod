@@ -39,7 +39,7 @@ for generated in ("dist/", ".pio/build.log", ".pio/ble-build.log", ".pio/tests.l
     assert subprocess.run(
         ["git", "check-ignore", "-q", "--no-index", generated], cwd=root
     ).returncode == 0, generated
-assert workflow.count('if (git status --porcelain) { throw') == 2
+assert workflow.count('if (git status --porcelain) { git status --short; throw') == 2
 for variable, source, destination in (
     ("build", "tacticpod_reusable_usb_gps_only", "tacticpod_reusable_usb"),
     ("ble", production, "tacticpod_reusable_ble"),

@@ -83,7 +83,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "50 mA BLE fallback build failed" }
       - name: Build GPS-only production configurations
         run: |
-          if (git status --porcelain) { throw "Production builds require a clean worktree" }
+          if (git status --porcelain) { git status --short; throw "Production builds require a clean worktree" }
           pio run -e tacticpod_reusable_usb_gps_only -e tacticpod_reusable_ble_gps_only -e tacticpod_reusable_ble_50ma_gps_only
           if ($LASTEXITCODE -ne 0) { throw "GPS-only production build failed" }
       - name: Regression tests
@@ -94,7 +94,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Regression tests failed" }
       - name: Collect artifacts and SHA-256
         run: |
-          if (git status --porcelain) { throw "Artifact packaging requires a clean worktree" }
+          if (git status --porcelain) { git status --short; throw "Artifact packaging requires a clean worktree" }
           New-Item -ItemType Directory -Force dist | Out-Null
           $build = '.pio/build/tacticpod_reusable_usb_gps_only'
           foreach ($f in 'firmware.zip','firmware.hex','firmware.elf') { if (-not (Test-Path "$build/$f")) { throw "Missing $build/$f" }; Copy-Item "$build/$f" "dist/tacticpod_reusable_usb-$f" }
