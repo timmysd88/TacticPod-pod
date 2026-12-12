@@ -154,6 +154,30 @@ for c,name in enumerate(charging_cases):
         sessions=decode_image(image)['sessions']
         assert [s['raw'] for s in sessions]==[s['raw'] for s in seed_doc['sessions']]
     print('PASS: charging observer',name,flush=True)
+m=Native(elf);m.call('reusableInit');m.m.mem_write(m.s['SPI'],seed)
+assert m.call('chargingFrameClockCase',limit=4000000000)==0
+print('PASS: delayed PMREQ across callback clock tick',flush=True)
+tx_cases=('MON-VER timeout and safe retry','PMREQ timeout and safe retry',
+          'short MON-VER and safe retry','short PMREQ and safe retry',
+          'missing TXSTOPPED quarantines and USB READ works',
+          'missing ENDTX after STOPTX quarantines and USB READ works',
+          'TX retries respect cooldown and cap','recording preempts in-flight TX',
+          'USB READ after safe TX failure','late TX and stop acknowledgement before service')
+for c,name in enumerate(tx_cases):
+    m=Native(elf);m.call('reusableInit');m.m.mem_write(m.s['SPI'],seed)
+    code=m.call('chargingTxFailureCase',c,limit=4000000000)
+    if code:print(m.get('Serial',30000)[8:].split(b'\0',1)[0].decode('utf-8','replace'))
+    assert code==0,(name,'line',code)
+    assert bytes(m.m.mem_read(m.s['SPI'],len(seed)))==seed
+    if c in (4,5,8):
+        image,issues=decode_packets(m.get('usbBytes',m.word('usbSize')))
+        assert not issues and image==bytes(m.m.mem_read(m.s['SPI'],len(image)))
+    print('PASS: charging observer',name,flush=True)
+m=Native(elf);m.call('reusableInit');m.m.mem_write(m.s['SPI'],seed)
+code=m.call('chargingReconnectCyclesCase',limit=4000000000)
+assert code==0,('20 USB recoveries and phase cancellations','line',code)
+assert bytes(m.m.mem_read(m.s['SPI'],len(seed)))==seed
+print('PASS: 20 USB recoveries plus disconnects in five observer phases',flush=True)
 for external in (0,1):
     m=Native(elf);m.call('reusableInit');m.m.mem_write(m.s['SPI'],seed)
     code=m.call('postRecordUsbIdleCase',external,limit=4000000000)

@@ -66,6 +66,7 @@ void printMenu() {
   Serial.println("  DIAG ID      - read-only raw flash identity/SFDP evidence (OBS/COMP stopped)");
   if(Tcb3Test::Reusable)Serial.println("  GPS ON / GPS OFF / GPS STATUS - cached while suspended; no receiver wake");
   else Serial.println("  GPS ON / GPS OFF / GPS STATUS - GPS output (OFF at boot); UART always receives");
+  if(Tcb3Test::Reusable)Serial.println("  GPS UART STATUS - read-only passive UART fault snapshots");
   Serial.println("  GPS RAW      - capture 10 seconds of UART bytes without configuring GPS");
   Serial.println("  GPS SCAN     - stopped-only, receive-only six-baud scan; restores 38400");
   Serial.println("  GPS RATE     - measure separate GGA/RMC cadence for 15 seconds, no fix needed");

@@ -164,7 +164,10 @@ All seven unchanged firmware environments built successfully, without upload:
 No receiver, board, current, reset or electrical timing was physically tested.
 Do not treat these unchanged-baseline builds as qualification of a fix.
 
-## Charging-only raw-controller prototype
+## Charging-only raw-controller prototype (historical PR #37)
+
+This section describes the merged prototype; subsequent changes are described
+in the next section.
 
 The prototype does not replace the recording driver. It starts the existing
 bounded boot controller only with VBUS present, GPS marked suspended,
@@ -217,3 +220,81 @@ recording preemption during receiver identification and byte-identical USB and
 BLE exports during observation and UART quarantine. These are modeled tests;
 no firmware was uploaded and no physical current or electrical tests were run.
 The historical baseline full regression remains incomplete as noted above.
+
+## Repeated charging recovery and raw TX fault investigation
+
+The reported `boot TX incomplete` can originate from either the MON-VER or
+PMREQ transmission; the original message does not identify which. A
+reproducible timing defect affects the latter: a MON-VER response can start
+PMREQ in a callback using a later `millis()` than the time captured by the
+outer update. If the tick advances, unsigned elapsed-time arithmetic wraps,
+and an asynchronous PMREQ is declared incomplete immediately. The boot
+controller and charging observer share this code. The regression model now
+allows asynchronous TX and advances the clock within that callback. This is
+an established firmware defect and a plausible explanation, not proof of the
+physical fault: the original pod log lacks the needed phase/event snapshot.
+
+Another independent limitation explains why even a pod that initially
+recovers can cease doing so: the previous three-poll budget accumulated
+until MCU reset, including across USB disconnect/reconnect cycles. This is
+an established source-code behavior, not proof that it explains every physical
+failure. The budget now resets on a new observed USB connection. It remains
+limited to three completed polls per connection, so a continuously connected
+pod can still exhaust its budget. A canceled observation from an older
+connection cannot consume the new connection's budget.
+
+The controller refreshes time after parsing, clears ENDTX, TXSTARTED and
+TXSTOPPED before each new transmission, and checks ENDTX as well as AMOUNT. A short completed
+TX or a 50 ms TX timeout is recorded and stopped; the receiver state remains
+unknown. A charging retry is permitted only after RX stop/flush, fresh
+TXSTOPPED, and, for an in-flight TX, ENDTX have all been confirmed and UARTE
+has been disabled. The controller retains its DMA buffers and quarantines
+the UART if shutdown cannot be confirmed. RX/handoff faults remain conservative
+UART faults. There is no forced release or reset.
+If the loop resumes after the shutdown deadline and all required acknowledgements
+are already present, the controller releases the UART rather than falsely
+quarantining an already stopped peripheral; missing acknowledgements still
+cause an immediate fault at the deadline.
+
+Every completed observation that issued MON-VER starts a ten-second cooldown
+at shutdown completion, including cancellations and disconnects. Rapid USB
+power cycling does not bypass this cooldown. Thus the first observation still
+starts after at least one second, but a reconnect following a recent poll can
+take more than five seconds to recover. It will only transmit again after
+fresh checksum-valid receiver output; the cooldown does not itself send
+anything. Recording and download requests still preempt observation and wait
+for safe shutdown where applicable.
+
+`GPS UART STATUS` is read-only and does not wake the receiver. It reports the
+current phase and the most recent failure snapshots for the boot, standby and
+charging controllers. Example fields:
+
+```
+GPS UART charging op=PMREQ-TX phase=sleep-tx elapsed_ms=50 requested=24 amount_raw=8 amount_valid=0
+GPS UART charging TXSTARTED=1 ENDTX=0 TXSTOPPED=0 RXTO=0 ENDRX=0 released=1 stop_ENDTX=1 stop_amount_raw=0 stop_amount_valid=1
+```
+
+`amount_raw` is not valid until ENDTX, and can be stale from an earlier
+transmission. The post-stop amount is valid only when explicitly marked valid;
+it indicates UART DMA completion, not receiver acceptance. A second SHUTDOWN
+snapshot records a failed stop if the original operation also failed. All
+snapshots and counters are RAM-only and reset on reboot. The normal
+`GPS STATUS` poll count is now per current USB connection. USB binary export
+suppresses diagnostic text.
+
+The nRF52840 [UARTE specification](https://infocenter.nordicsemi.com/topic/ps_nrf52840/uarte.html)
+describes ENDTX, short transfers on STOPTX, TXSTOPPED and the required stop
+acknowledgements. The installed normal `Serial1.end()` remains unbounded;
+this change does not replace or modify that driver. The test peripheral
+models delayed TX and deliberately stale events, but is not electrical
+validation of the board or a substitute for the installed driver.
+
+Before release, physically repeat at least 20 USB/dock cycles on multiple pods,
+including unplugging during observation and TX, delayed receiver activity,
+charger and host supplies, and long continuous charging. Capture `GPS STATUS`
+and `GPS UART STATUS`, GPS TX/RX, VBUS, reset and receiver rail current; correlate
+with LED behavior. Exercise recording and USB/BLE downloads after successful
+and failed recovery, and verify 100 mA charging and battery behavior. Test
+both supported baud rates and confirm retry/cooldown and power draw. An LED or
+UART silence alone does not establish receiver power state. Do not treat the
+modeled tests as physical qualification.

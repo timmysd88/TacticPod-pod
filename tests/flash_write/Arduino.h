@@ -37,16 +37,18 @@ struct MockUarte {
   struct { uint32_t PTR = 0, MAXCNT = 0, AMOUNT = 0; } RXD;
   struct { uint32_t RXD = 0, TXD = 0; } PSEL;
   uint32_t EVENTS_ENDTX = 0, EVENTS_ENDRX = 0, EVENTS_RXSTARTED = 0, EVENTS_RXTO = 0, EVENTS_ERROR = 0;
+  uint32_t EVENTS_TXSTARTED=0;
   uint32_t EVENTS_RXDRDY=0, EVENTS_TXSTOPPED=0, SHORTS=0;
   uint32_t ENABLE = 0, BAUDRATE = 0, CONFIG = 0, INTENSET = 0, INTENCLR = 0;
   MockW1C ERRORSRC;
   MockTask TASKS_STOPRX{mockBootStopRx}, TASKS_STARTRX{mockBootStartRx};
   MockTask TASKS_FLUSHRX{mockBootFlushRx}, TASKS_STARTTX{mockBootStartTx}, TASKS_STOPTX{mockBootStopTx};
   bool stuckStop = false, stuckStart = false;
-  bool stuckFlush=false,stuckRawTx=false,stuckTxStop=false;
+  bool stuckFlush=false,stuckRawTx=false,stuckTxStop=false,rawTxPending=false,suppressStopEndTx=false;
+  unsigned deferredTxSize=0;
   unsigned rawWriteCalls=0;
-  uint8_t rawWrites[16][24]{};
-  unsigned rawSizes[16]{};
+  uint8_t rawWrites[128][24]{};
+  unsigned rawSizes[128]{};
   unsigned stopCalls = 0, startCalls = 0;
 };
 extern MockUarte mockUarte;
@@ -63,13 +65,21 @@ inline void mockBootFlushRx(){
 }
 inline void mockBootStartTx(){
   const unsigned n=mockUarte.TXD.MAXCNT,i=mockUarte.rawWriteCalls++;
-  if(i<16 && n<=24){
+  mockUarte.EVENTS_TXSTARTED=1;mockUarte.rawTxPending=true;
+  if(i<128 && n<=24){
     memcpy(mockUarte.rawWrites[i],reinterpret_cast<const uint8_t*>(uintptr_t(mockUarte.TXD.PTR)),n);
     mockUarte.rawSizes[i]=n;
   }
-  if(!mockUarte.stuckRawTx){mockUarte.TXD.AMOUNT=n;mockUarte.EVENTS_ENDTX=1;}
+  if(!mockUarte.stuckRawTx && n!=mockUarte.deferredTxSize){mockUarte.TXD.AMOUNT=n;mockUarte.EVENTS_ENDTX=1;}
 }
-inline void mockBootStopTx(){if(!mockUarte.stuckTxStop)mockUarte.EVENTS_TXSTOPPED=1;}
+inline void mockBootStopTx(){
+  if(!mockUarte.stuckTxStop){
+    if(mockUarte.rawTxPending && !mockUarte.EVENTS_ENDTX && !mockUarte.suppressStopEndTx){
+      mockUarte.TXD.AMOUNT=0;mockUarte.EVENTS_ENDTX=1;
+    }
+    mockUarte.rawTxPending=false;mockUarte.EVENTS_TXSTOPPED=1;
+  }
+}
 #define NRF_UARTE0 (&mockUarte)
 #define HEX 16
 #define LOW 0
@@ -80,7 +90,10 @@ inline void mockBootStopTx(){if(!mockUarte.stuckTxStop)mockUarte.EVENTS_TXSTOPPE
 #define LED_BLUE 12
 extern uint32_t mockTime;
 extern unsigned mockRedWrites;
-inline unsigned long millis() { return mockTime; }
+static unsigned mockMillisAdvance=0;
+inline unsigned long millis() {
+  mockTime+=mockMillisAdvance;mockMillisAdvance=0;return mockTime;
+}
 // TIMER4 register model shared by all ARM regression harnesses. Capture uses
 // simulated time only; new tests can inject sub-millisecond and wrap races.
 static uint32_t mockSubUs = 0, mockTimerOriginMs = 0, mockTimerLastLow = 0;

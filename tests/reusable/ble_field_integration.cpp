@@ -47,10 +47,15 @@ extern "C" unsigned chargingBleCase(unsigned fault){
   setup();
   for(const uint32_t at=millis();!chargingObserver.active() && uint32_t(millis()-at)<9000;)cycle();
   if(!chargingObserver.active())return __LINE__;
-  if(fault){
+  if(fault==1){
     mockUarte.stuckStop=true;
     for(const uint32_t at=millis();!chargingFault && uint32_t(millis()-at)<3000;)cycle();
     if(!chargingFault || !GpsReceiver::bleQuarantined())return __LINE__;
+  }else if(fault==2){
+    mockUarte.deferredTxSize=8;reusableReceiver.sleeping=false;
+    for(const uint32_t at=millis();!chargingObserver.transmitFailed() &&
+        uint32_t(millis()-at)<5000;)cycle();
+    if(!chargingObserver.transmitFailed() || chargingFault || mockUarte.ENABLE)return __LINE__;
   }
   runMs(100);
   if(!bleGesture.idle())return 1001;
@@ -80,7 +85,7 @@ extern "C" unsigned chargingBleCase(unsigned fault){
   if(!Tcb3Session::bleTransferDone() || Tcb3Session::bleTransferFailed())return __LINE__;
   Tcb3Session::bleFinishSession();fieldBle.link=false;runMs(30);
   return mockUarte.rawWriteCalls!=raw || Serial1.beginCalls || Serial1.writeCalls ||
-    !reusableReceiver.sleeping || SPI.programs || SPI.erases || SPI.violations?__LINE__:0;
+    (fault!=2 && !reusableReceiver.sleeping) || SPI.programs || SPI.erases || SPI.violations?__LINE__:0;
 }
 
 extern "C" unsigned bleDuringPassiveCase(){
