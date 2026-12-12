@@ -53,7 +53,15 @@ jobs:
         run: |
           pio pkg install -g -p "https://github.com/Seeed-Studio/platform-seeedboards.git#$env:SEEED_PLATFORM_COMMIT"
           pio pkg list -g
-      - name: Build default environment (resource baseline for tests)
+      - name: Verify build selection and artifact policy
+        run: |
+          $expected = 'tacticpod_reusable_ble_gps_only'
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:GITHUB_REF -eq 'refs/heads/research/imu-100hz') {
+            $expected = 'tacticpod_reusable_ble'
+          }
+          python tests/reusable/build_profile_tests.py $expected
+          if ($LASTEXITCODE -ne 0) { throw "Build selection verification failed" }
+      - name: Build historical default environment (resource baseline for tests)
         run: |
           pio run -e seeed_xiao_nrf52840_sense
           if ($LASTEXITCODE -ne 0) { throw "Default build failed" }
@@ -63,52 +71,68 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Historical TCB3 environment build failed" }
       - name: Build tacticpod_reusable_usb
         run: |
-          pio run -e tacticpod_reusable_usb -v 2>&1 | Tee-Object -FilePath build.log
+          pio run -e tacticpod_reusable_usb -v 2>&1 | Tee-Object -FilePath .pio/build.log
           if ($LASTEXITCODE -ne 0) { throw "Firmware build failed" }
       - name: Build tacticpod_reusable_ble (no upload)
         run: |
-          pio run -e tacticpod_reusable_ble -v 2>&1 | Tee-Object -FilePath ble-build.log
+          pio run -e tacticpod_reusable_ble -v 2>&1 | Tee-Object -FilePath .pio/ble-build.log
           if ($LASTEXITCODE -ne 0) { throw "BLE firmware build failed" }
       - name: Build tacticpod_reusable_ble_50ma rollback configuration
         run: |
           pio run -e tacticpod_reusable_ble_50ma
           if ($LASTEXITCODE -ne 0) { throw "50 mA BLE fallback build failed" }
+      - name: Build GPS-only production configurations
+        run: |
+          if (git status --porcelain) { git status --short; throw "Production builds require a clean worktree" }
+          pio run -e tacticpod_reusable_usb_gps_only -e tacticpod_reusable_ble_gps_only -e tacticpod_reusable_ble_50ma_gps_only
+          if ($LASTEXITCODE -ne 0) { throw "GPS-only production build failed" }
       - name: Regression tests
         id: tests
         continue-on-error: true
         run: |
-          python tests/reusable/run_all_tests.py 2>&1 | Tee-Object -FilePath tests.log
+          python tests/reusable/run_all_tests.py 2>&1 | Tee-Object -FilePath .pio/tests.log
           if ($LASTEXITCODE -ne 0) { throw "Regression tests failed" }
       - name: Collect artifacts and SHA-256
         run: |
+          if (git status --porcelain) { git status --short; throw "Artifact packaging requires a clean worktree" }
           New-Item -ItemType Directory -Force dist | Out-Null
-          $build = '.pio/build/tacticpod_reusable_usb'
-          foreach ($f in 'firmware.zip','firmware.hex','firmware.elf') { if (Test-Path "$build/$f") { Copy-Item "$build/$f" "dist/tacticpod_reusable_usb-$f" } }
-          $ble = '.pio/build/tacticpod_reusable_ble'
-          foreach ($f in 'firmware.zip','firmware.hex','firmware.elf','firmware.map') { if (Test-Path "$ble/$f") { Copy-Item "$ble/$f" "dist/tacticpod_reusable_ble-$f" } }
-          $fallback = '.pio/build/tacticpod_reusable_ble_50ma'
-          foreach ($f in 'firmware.zip','firmware.hex','firmware.elf','firmware.map') { if (Test-Path "$fallback/$f") { Copy-Item "$fallback/$f" "dist/tacticpod_reusable_ble_50ma-$f" } }
-          if (Test-Path ble-build.log) { Copy-Item ble-build.log dist/ }
+          $build = '.pio/build/tacticpod_reusable_usb_gps_only'
+          foreach ($f in 'firmware.zip','firmware.hex','firmware.elf') { if (-not (Test-Path "$build/$f")) { throw "Missing $build/$f" }; Copy-Item "$build/$f" "dist/tacticpod_reusable_usb-$f" }
+          $ble = '.pio/build/tacticpod_reusable_ble_gps_only'
+          foreach ($f in 'firmware.zip','firmware.hex','firmware.elf','firmware.map') { if (-not (Test-Path "$ble/$f")) { throw "Missing $ble/$f" }; Copy-Item "$ble/$f" "dist/tacticpod_reusable_ble-$f" }
+          $fallback = '.pio/build/tacticpod_reusable_ble_50ma_gps_only'
+          foreach ($f in 'firmware.zip','firmware.hex','firmware.elf','firmware.map') { if (-not (Test-Path "$fallback/$f")) { throw "Missing $fallback/$f" }; Copy-Item "$fallback/$f" "dist/tacticpod_reusable_ble_50ma-$f" }
+          if (Test-Path .pio/ble-build.log) { Copy-Item .pio/ble-build.log dist/ }
           $core = '.pio-core/packages/framework-arduinoadafruitnrf52'
           New-Item -ItemType Directory -Force dist/framework-evidence | Out-Null
           foreach ($f in @('package.json','cores/nRF5/linker/nrf52840_s140_v7.ld','cores/nRF5/linker/nrf52_common.ld','libraries/InternalFileSytem/src/InternalFileSystem.cpp','libraries/InternalFileSytem/src/flash/flash_nrf5x.c','libraries/Bluefruit52Lib/src/bluefruit.h','libraries/Bluefruit52Lib/src/bluefruit.cpp','libraries/Bluefruit52Lib/src/BLESecurity.cpp','libraries/Bluefruit52Lib/src/utility/bonding.cpp')) {
             Copy-Item "$core/$f" dist/framework-evidence/
           }
           pio pkg list -g 2>&1 | Tee-Object -FilePath dist/packages.txt
-          Copy-Item build.log, tests.log dist/
+          Copy-Item .pio/build.log, .pio/tests.log dist/
           Copy-Item .pio/reusable-regression-logs dist/regression-logs -Recurse
-          pio run -e tacticpod_reusable_usb -t size 2>&1 | Tee-Object -FilePath dist/size.txt
-          pio run -e tacticpod_reusable_ble -t size 2>&1 | Tee-Object -FilePath dist/ble-size.txt
-          pio run -e tacticpod_reusable_ble_50ma -t size 2>&1 | Tee-Object -FilePath dist/ble-50ma-size.txt
+          pio run -e tacticpod_reusable_usb_gps_only -t size 2>&1 | Tee-Object -FilePath dist/size.txt
+          if ($LASTEXITCODE -ne 0) { throw "USB size check failed" }
+          pio run -e tacticpod_reusable_ble_gps_only -t size 2>&1 | Tee-Object -FilePath dist/ble-size.txt
+          if ($LASTEXITCODE -ne 0) { throw "BLE size check failed" }
+          pio run -e tacticpod_reusable_ble_50ma_gps_only -t size 2>&1 | Tee-Object -FilePath dist/ble-50ma-size.txt
+          if ($LASTEXITCODE -ne 0) { throw "50 mA BLE size check failed" }
           $lines = Get-ChildItem dist -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | ForEach-Object {
             "$((Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant())  $($_.Name)" }
           Set-Content -LiteralPath dist/SHA256SUMS.txt -Value $lines
           Get-Content dist/SHA256SUMS.txt
           if ('${{ steps.tests.outcome }}' -ne 'success') { throw 'Regression tests failed; see regression-logs' }
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: ${{ success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
         with:
-          name: tacticpod-research-validation-${{ github.sha }}
+          name: tacticpod-firmware-${{ github.sha }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && !(success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
+        with:
+          name: tacticpod-validation-${{ github.sha }}
           path: dist/*
           if-no-files-found: warn
           retention-days: 30

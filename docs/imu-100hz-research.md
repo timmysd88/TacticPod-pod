@@ -4,8 +4,8 @@ This branch defaults to `tacticpod_reusable_ble`: 100 Hz IMU recording with
 10 Hz GPS, Bluetooth and USB downloads. It retains factory diagnostics, the
 existing recording format and GPS charging/UART recovery. Do not publish this
 research build as the normal production firmware.
-The branch's workflow labels its artifacts `tacticpod-research-validation-*`;
-it does not publish GitHub releases.
+Research workflow runs use `tacticpod-validation-*` artifacts, never the
+production `tacticpod-firmware-*` name; they do not publish GitHub releases.
 
 ```powershell
 git switch research/imu-100hz
