@@ -4,25 +4,85 @@ TacticPod can be built with a **compile-time** recording profile that records GP
 sensor configuration, factory diagnostics and the 100 Hz recording path are all still compiled in; the profile only
 changes what the production loop does with them. There is no runtime profile selection.
 
-| | 100 Hz profile (default) | GPS-only profile |
+| | 100 Hz research profile | GPS-only production profile |
 |---|---|---|
-| Selected by | any existing environment | `-DTACTICPOD_PROFILE_GPS_ONLY=1` (`*_gps_only` environments) |
+| Selected by | `tacticpod_reusable_ble` or `tacticpod_reusable_usb` | `-DTACTICPOD_PROFILE_GPS_ONLY=1` (`*_gps_only` environments) |
 | GPS | 10 Hz RMC, 1 Hz GGA | unchanged |
 | IMU sampling / recording | 104 Hz ODR, 100 Hz recorded | none; no `IMU_RAW` records are produced |
 | IMU power | running while recording/observing | probed once at boot, then CTRL1_XL = CTRL2_G = 0 (power-down) |
 | TCB3/TPX3 header | `imu_hz = 100`, `imu_odr_hz = 104` | `imu_hz = 0`, `imu_odr_hz = 0` |
 | Format version | 3.2.0 | 3.2.0 (no change) |
 
-## Building
+## Building and uploading
 
-```
-pio run -e tacticpod_reusable_usb            # 100 Hz profile (unchanged)
-pio run -e tacticpod_reusable_ble            # 100 Hz profile (unchanged)
-pio run -e tacticpod_reusable_usb_gps_only   # GPS-only profile
-pio run -e tacticpod_reusable_ble_gps_only   # GPS-only profile
+On `main`, `pio run` selects `tacticpod_reusable_ble_gps_only`: 10 Hz RMC / 1 Hz GGA,
+no IMU samples, zero IMU rate metadata, and the accelerometer and gyroscope powered down.
+Bluetooth, USB download, factory diagnostics and GPS charging/UART recovery are retained.
+The TCB3/TPX3 format remains compatible with existing and historical recordings.
+
+On `research/imu-100hz`, `pio run` selects `tacticpod_reusable_ble`: the existing
+100 Hz IMU recording profile with 10 Hz GPS and the same recovery and integrity protections.
+The original environment names remain available explicitly on both branches.
+
+PowerShell commands:
+
+```powershell
+git switch main
+pio run                                      # production BLE, GPS only
+pio run -e tacticpod_reusable_ble_gps_only -t upload
+
+git switch research/imu-100hz
+pio run                                      # research BLE, 100 Hz IMU
+pio run -e tacticpod_reusable_ble -t upload
+
+pio run -e tacticpod_reusable_usb_gps_only   # explicit GPS-only USB
+pio run -e tacticpod_reusable_usb            # explicit 100 Hz IMU USB
+pio run -e tacticpod_reusable_ble_50ma_gps_only  # GPS-only 50 mA fallback
+pio run -e tacticpod_reusable_ble_50ma       # 100 Hz IMU 50 mA fallback
 ```
 
-The GPS-only environments extend the existing ones and add only `-DTACTICPOD_PROFILE_GPS_ONLY=1`.
+Upload commands flash a connected device; use only when explicitly authorised.
+Use a clean worktree for release builds: factory firmware diagnostics report the
+commit, dirty status and actual PlatformIO environment.
+
+## Production artifacts and rollback
+
+The GitHub firmware workflow builds both profiles. Only a successful manual run
+on `main` uploads `tacticpod-firmware-<sha>` as a production artifact; PR and
+other branch runs upload a separately named validation artifact. The existing
+`tacticpod_reusable_usb-*`, `tacticpod_reusable_ble-*` and
+`tacticpod_reusable_ble_50ma-*` filenames in the production artifact contain the
+corresponding GPS-only builds, including DFU ZIPs. The workflow does not publish
+GitHub releases or select a latest release. Do not manually publish research
+builds as production releases.
+
+The annotated tag `backup/pre-gps-only-2026-12-12` preserves original production
+commit `424654806173aa3461ab38785b678ff82e8fb028`. To build or upload that
+firmware without rewriting history, use a clean worktree:
+
+```powershell
+git fetch origin tag backup/pre-gps-only-2026-12-12
+git switch --detach backup/pre-gps-only-2026-12-12
+pio run -e tacticpod_reusable_ble
+pio run -e tacticpod_reusable_ble -t upload
+```
+
+## Synchronising research from main
+
+Commit or otherwise preserve local work first. Merge `main` into the research
+branch without rebasing or force pushing, resolve conflicts, and verify that the
+research default remains `tacticpod_reusable_ble` before building:
+
+```powershell
+git switch research/imu-100hz
+git fetch origin
+git merge origin/main
+pio project config
+pio run
+```
+
+If a merge changes `default_envs`, restore the research value before committing.
+Do not merge that research-specific default into production.
 
 ## Design
 
@@ -69,7 +129,7 @@ The GPS-only environments extend the existing ones and add only `-DTACTICPOD_PRO
 
 * Host emulation only. No device was flashed and no battery or power measurement was taken; **no battery saving is claimed**.
 * Compile-time only: switching profiles requires a firmware update.
-* `tests/compact/test_resources.py`, `ble_gatt_tests.py` and `ble_elf_tests.py` need a full PlatformIO ELF, which could not
-  be built offline; they were not run for either profile.
+* `tests/compact/test_resources.py` gates the historical default ELF, not the BLE ELF.
+  BLE link layout and GATT checks require complete PlatformIO builds.
 * Apps and Lab that assume an IMU stream must handle `imu_hz = 0` (see the audit: GPS metrics are unaffected; IMU metrics must be
   hidden as unavailable rather than shown as zero).
