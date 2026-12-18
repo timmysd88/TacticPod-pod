@@ -10,7 +10,7 @@ constexpr uint32_t DataBytesPerSector = 14 * 216;      // pages 1-14, 216 B frag
 // Informational worst-case record rate: 104 Hz IMU x 24 B + 10 Hz RMC x 44 B + 1 Hz GGA x 40 B, plus 36 B frame per 2 s block.
 // Used for STORAGE STATUS estimates only; it plays no part in the reset decision.
 constexpr uint32_t WorstBytesPerSecond = (104 * 24 + 10 * 44 + 40) + 18;
-constexpr uint32_t AutoResetPercent = 5;                // reset when occupied > 5% of usable recording sectors
+constexpr uint32_t AutoResetPercent = 50;               // reset when occupied > 50% of usable recording sectors
 constexpr uint32_t FinalisationSectors = 1;
 constexpr uint32_t ResetTimeoutMs = 60000;
 

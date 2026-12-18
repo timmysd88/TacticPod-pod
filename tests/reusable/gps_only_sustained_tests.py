@@ -21,5 +21,8 @@ assert f['committed']==[0,54000,5400,f['committed'][3]],f['committed']
 assert not any(r['type_id']==1 for r in fresh['records'])
 assert info[7]==0 and info[8]==0 and info[10]==0 and info[11]==0 # no IMU reads, IMU stays off, no flash violations
 size=end-len(seed)
+remaining_at_half=(4038//2)*4096  # smallest supported 16 MiB recording window, no reset marker
+assert size<=remaining_at_half,(size,remaining_at_half)
+print('PASS: 90-minute synthetic recording fits in %d bytes remaining at 50%% occupancy (used %d bytes)'%(remaining_at_half,size))
 print('PASS: 90 min GPS-only: rmc=%d gga=%d imu=0 events=%d frames=%d flash_bytes=%d (%.1f KiB/min) max_block_ms=%d max_service_us=%d emulation=%.0fs'%(
     f['committed'][1],f['committed'][2],f['committed'][3],len(fresh['frames']),size,size/90/1024,info[3],info[5],wall))
