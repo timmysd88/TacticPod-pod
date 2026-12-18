@@ -883,7 +883,7 @@ void update(bool allow){
       snapshotScan(true);
       if(scanOnly){scanOnly=false;pending=false;storageReport();return;}
       if(autoRequest && StoragePolicy::decide(store.floor(),store.stats.next,Tcb3Test::WriteEnd,false)==StoragePolicy::Action::Reset &&
-         beginAutoReset("storage over 5% occupied")){flushLine();return;}
+         beginAutoReset("storage over 50% occupied")){flushLine();return;}
       // Conservative raw-fallback admission reserves all headers/footer slots.
       uint32_t blocks=(sessionSeconds+1)/2+1,sectors=sessionUnlimited?UnlimitedMinSectors:(blocks*39+13)/14;
       if(store.stats.next<store.floor() || store.stats.next>=Tcb3Test::WriteEnd ||
